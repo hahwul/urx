@@ -141,7 +141,6 @@ impl Provider for VirusTotalProvider {
         domain: &str,
         reporter: ProgressReporter,
     ) -> Result<Vec<UrlRecord>> {
-        // Skip if no API keys are provided.
         if !self.api_key_rotator.has_keys() {
             return Ok(Vec::new());
         }
@@ -192,9 +191,6 @@ impl Provider for VirusTotalProvider {
                 urls.push(obj.attributes.url);
             }
             reporter.detail(format!("{} URLs…", urls.len()));
-            // The run asked us to stop (--max-time elapsed, or
-            // Ctrl-C). Hand back the pages already walked instead of
-            // losing them to the hard cancel after the grace window.
             if reporter.stop_requested() {
                 reporter.mark_partial();
                 break;

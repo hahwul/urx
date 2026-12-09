@@ -133,7 +133,6 @@ pub fn apply_network_settings_to_provider(
     // testers` silently queried the apex only.
     provider.with_subdomains(settings.include_subdomains);
 
-    // Skip applying settings if network scope doesn't include providers
     if settings.scope == NetworkScope::Testers {
         return;
     }
@@ -338,17 +337,13 @@ pub async fn process_domains(
 
     let incomplete_domains: Arc<Mutex<HashSet<String>>> = Arc::default();
 
-    // Create a progress bar for overall progress
     let overall_bar = progress_manager.create_domain_bar(total_domains);
     overall_bar.set_message("Processing domains");
 
-    // Create a shared counter for processed domains
     let processed_domains = Arc::new(Mutex::new(0usize));
 
-    // Create provider bars - one bar per provider
     let provider_bars = progress_manager.create_provider_bars(provider_names);
 
-    // Create a tracking set for each domain to know when it's fully processed
     let domain_completion = Arc::new(Mutex::new(
         domains
             .iter()
@@ -361,14 +356,12 @@ pub async fn process_domains(
         format!("Using provider-based concurrency with {total_providers} providers"),
     );
 
-    // Clone provider data for use in async tasks
     let provider_data: Vec<_> = providers
         .iter()
         .enumerate()
         .map(|(idx, provider)| (provider.clone_box(), provider_names[idx].clone(), idx))
         .collect();
 
-    // Create a future for each provider
     let mut provider_futures = Vec::new();
 
     // Extract the values we need from Args to avoid lifetime issues
@@ -428,7 +421,6 @@ pub async fn process_domains(
         let effective_parallel = parallel.min(domains.len().max(1));
         let rich = effective_parallel <= 1;
 
-        // Spawn a task for this provider
         let provider_future = task::spawn(async move {
             let provider = Arc::new(provider_clone);
             let total = domains.len();
@@ -492,14 +484,8 @@ pub async fn process_domains(
                             reporter = reporter.with_notifier(notifier.clone());
                         }
 
-                        // Fetch URLs for this domain using this provider.
-                        // A `host/path` target reaches only the providers whose
-                        // query can express the scope; the rest are handed the
-                        // bare host and their results are narrowed afterwards by
-                        // host validation. See `Provider::accepts_path_scope`.
-                        // Those providers take a hostname, so a kept
-                        // `:port` goes too (OTX answers 400, VT 404);
-                        // host validation ignores the port either way.
+                        // Hostname-only providers receive the host without its path or port.
+                        // Host validation applies the path scope to returned URLs.
                         let query = if provider.accepts_path_scope() {
                             domain.clone()
                         } else {
@@ -572,7 +558,6 @@ pub async fn process_domains(
                                     }
                                 }
 
-                                // Update per-provider stats.
                                 let url_total = {
                                     let mut s = lock_ignore_poison(&stats);
                                     s[original_idx].url_count += url_count;

@@ -252,13 +252,9 @@ impl ArchiveBodyExtractor {
         Some(capture)
     }
 
-    /// Give back a digest [`reserve`](Self::reserve) claimed for a fetch that
-    /// produced no body, so another URL with the same content can try. The
-    /// limit slot stays spent: the request was made.
-    ///
-    /// ponytail: a URL that reserved the same digest while the failing fetch
-    /// was still in flight was already counted a duplicate and is not retried;
-    /// have duplicates wait on the claim's outcome if that loss shows up.
+    /// Release the digest after a fetch yields no body so a later URL with the
+    /// same digest can try. The request still counts toward the limit. URLs
+    /// already skipped as duplicates are not retried.
     fn release(&self, capture: &ArchiveCapture) {
         if let Some(digest) = &capture.digest {
             self.claimed
@@ -431,8 +427,6 @@ impl Tester for ArchiveBodyExtractor {
             .and_then(|rest| rest.split_once("id_/"))
             .and_then(|(_, captured)| Url::parse(captured).ok())
             .unwrap_or(base_url);
-        // Read before `read_bytes_capped` consumes the
-        // response; the index records it verbatim.
         let content_type = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -456,13 +450,8 @@ impl Tester for ArchiveBodyExtractor {
             }
         }
 
-        // --- archived JS ---
-        // Script is decided before HTML, not after. A `.js`
-        // capture the archive replayed without a
-        // `Content-Type` satisfies `is_html_like` (which
-        // treats an absent type as "might be markup"), so
-        // asking that question first would hand every such
-        // bundle to the HTML parser and mine nothing.
+        // Check for scripts first because a .js replay without a content
+        // type is also eligible for HTML parsing.
         let script = self.extract_js_endpoints
             && classify(response.headers(), &base_url) == BodyKind::Script;
         let html = is_html_like(response.headers());

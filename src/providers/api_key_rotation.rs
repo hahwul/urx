@@ -66,7 +66,6 @@ mod tests {
         let keys = vec!["single_key".to_string()];
         let rotator = ApiKeyRotator::new(keys);
 
-        // Should always return the same key
         for _ in 0..5 {
             assert_eq!(rotator.next_key(), Some("single_key".to_string()));
         }
@@ -81,7 +80,7 @@ mod tests {
         assert_eq!(rotator.next_key(), Some("key1".to_string()));
         assert_eq!(rotator.next_key(), Some("key2".to_string()));
         assert_eq!(rotator.next_key(), Some("key3".to_string()));
-        assert_eq!(rotator.next_key(), Some("key1".to_string())); // Should wrap around
+        assert_eq!(rotator.next_key(), Some("key1".to_string()));
         assert_eq!(rotator.next_key(), Some("key2".to_string()));
     }
 
@@ -117,7 +116,6 @@ mod tests {
         // Verify we got the expected number of keys
         assert_eq!(all_keys.len(), 30); // 10 threads * 3 keys each
 
-        // Verify all keys are from our original set
         let unique_keys: HashSet<String> = all_keys.into_iter().collect();
         let expected_keys: HashSet<String> = ["key1", "key2", "key3"]
             .iter()

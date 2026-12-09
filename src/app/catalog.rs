@@ -428,7 +428,6 @@ mod tests {
             !listing.contains("Configured --cdx-endpoint"),
             "nothing configured: {listing}"
         );
-        // Every static entry is still there.
         for p in provider_catalog() {
             assert!(listing.contains(p.id), "{}: {listing}", p.id);
         }

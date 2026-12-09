@@ -19,7 +19,6 @@ impl RedisCache {
     pub async fn new(redis_url: &str) -> Result<Self> {
         let client = redis::Client::open(redis_url).context("Failed to create Redis client")?;
 
-        // Test the connection
         let mut conn = client
             .get_multiplexed_async_connection()
             .await
@@ -212,7 +211,6 @@ impl CacheBackend for RedisCache {
             .await
             .context("Failed to set value in Redis")?;
 
-        // Also store metadata for cleanup purposes
         let meta_key = self.redis_meta_key(key);
         let meta_data = serde_json::json!({
             "domain": key.domain,

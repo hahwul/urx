@@ -172,9 +172,6 @@ impl Provider for ZoomEyeProvider {
                 // other paginating provider.
                 Err(e) if all_urls.is_empty() => return Err(e),
                 Err(_) => {
-                    // We're returning a truncated result. Flag it so the
-                    // runner marks the line partial and warns instead of
-                    // presenting an incomplete crawl as a clean success.
                     reporter.mark_partial();
                     break;
                 }
@@ -182,11 +179,7 @@ impl Provider for ZoomEyeProvider {
             let total = response.total;
             let page_rows = response.data.len() as u64;
 
-            // A page that returned no rows means the data is exhausted even
-            // if `total` claims otherwise — stop rather than loop on a stale
-            // count. Judged on the rows the server sent, not on the URLs we
-            // kept: a page whose rows all lack a `url` is still a page of
-            // data, and treating it as the end truncated the walk.
+            // An empty page ends pagination even when the reported total is stale.
             let page_was_empty = page_rows == 0;
             rows_received += page_rows;
             all_urls.extend(
@@ -198,20 +191,13 @@ impl Provider for ZoomEyeProvider {
             );
 
             reporter.detail(format!("{} URLs…", all_urls.len()));
-            // The run asked us to stop (--max-time elapsed, or Ctrl-C).
-            // Hand back the pages already walked instead of losing them
-            // to the hard cancel after the runner's grace window.
             if reporter.stop_requested() {
                 reporter.mark_partial();
                 break;
             }
 
-            // Check if there are more pages. `rows_received` is what the
-            // server actually returned; the old code assumed every page held
-            // exactly `pagesize` rows, so a server that clamps the page size
-            // below what we asked for (plan limits, or its own cap) made urx
-            // believe it had seen `page * 100` results and stop after a
-            // fraction of them.
+            // Count server rows before discarding entries without URLs. The
+            // API can return fewer rows per page than requested.
             if page_was_empty || rows_received >= total {
                 break;
             }

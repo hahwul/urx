@@ -91,7 +91,6 @@ impl StatusChecker {
 
         let status_code = status_code.to_string();
         patterns.iter().any(|pattern| {
-            // Split the pattern by commas and check if any subpattern matches
             pattern
                 .split(',')
                 .any(|subpattern| status_matches_pattern(&status_code, subpattern.trim()))
@@ -106,17 +105,14 @@ impl StatusChecker {
     ///   Prioritizes include_status over exclude_status if both are set
     ///   Supports comma-separated patterns like "200,30x,40x"
     fn should_include_status(&self, status_code: u16) -> bool {
-        // If include_status is set, only include status codes that match
         if let Some(include_patterns) = &self.include_status {
             return self.matches_any_pattern(status_code, include_patterns);
         }
 
-        // If exclude_status is set, exclude status codes that match
         if let Some(exclude_patterns) = &self.exclude_status {
             return !self.matches_any_pattern(status_code, exclude_patterns);
         }
 
-        // If neither filter is set, include all status codes
         true
     }
 }
@@ -139,9 +135,8 @@ impl Tester for StatusChecker {
         let status = response.status();
         let status_code = status.as_u16();
 
-        // Check if this status code should be included in results
         if !self.should_include_status(status_code) {
-            return Ok(vec![]); // Return empty vec if filtered out
+            return Ok(vec![]);
         }
 
         let status_text = format!(

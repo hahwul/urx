@@ -1,14 +1,5 @@
-//! `urx cache …` — the operator-facing view of the URL cache.
-//!
-//! Before this existed the only way to inspect the cache was to open the SQLite
-//! file by hand, and the only way to invalidate one domain was to delete the
-//! whole database. Every subcommand here honours the same `--cache-type`,
-//! `--cache-path`, `--redis-url` and `--cache-ttl` the scan path uses, so what
-//! it reports is what a scan would actually see.
-//!
-//! Rendering is kept in pure `render_*` functions returning `String`: the
-//! numbers are the whole point of the feature, so they are asserted in tests
-//! rather than only eyeballed.
+//! Inspect and maintain the URL cache using the same backend, location and TTL
+//! settings as a scan.
 
 use std::collections::BTreeMap;
 use std::io::IsTerminal;
@@ -25,16 +16,6 @@ use crate::cli::Args;
 use crate::output::Format;
 use crate::utils::stdout_line;
 
-// Top-level subcommands.
-//
-// The field holding this on `Args` is an `Option`, so the historical
-// `urx [OPTIONS] [DOMAINS]...` invocation — including `cat domains.txt | urx`
-// — parses exactly as it always did. Only the literal first token `cache`
-// selects a subcommand.
-//
-// Plain comments rather than `///`: clap's derive copies a `Subcommand` enum's
-// doc comment into the parent command's `about`, which put this paragraph at
-// the top of `urx --help` and the man page.
 #[derive(clap::Subcommand, Debug, Clone)]
 pub enum Command {
     /// Inspect and maintain the URL cache
@@ -175,7 +156,6 @@ pub async fn run(args: &Args, action: &CacheAction) -> Result<()> {
         CacheAction::Clear { yes } => {
             let entries = admin.entries().await?;
             if !yes && !confirm_clear(entries.len(), &admin.location())? {
-                // Not an error: the user was asked and said no.
                 stdout_line("Aborted; nothing was deleted.");
                 return Ok(());
             }
@@ -766,7 +746,6 @@ mod tests {
         assert_eq!(format_secs(3600), "1h 0m");
         assert_eq!(format_secs(86_400), "1d 0h");
         assert_eq!(format_secs(90_000), "1d 1h");
-        // A saturated TTL must render, not panic.
         assert!(format_secs(i64::MAX).ends_with('h'));
     }
 

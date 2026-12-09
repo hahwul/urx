@@ -125,10 +125,8 @@ pub fn collect_domain_urls(
         .collect()
 }
 
-/// URLs on none of `domains`' hosts. `--no-strict` outputs them, so the
-/// cache has to keep them too, or a hit returns less than the miss did.
-// ponytail: which target's fetch returned one isn't tracked, so a multi-domain
-// run cannot attribute them; tag records with their target to cache that case.
+/// Off-host URLs included by `--no-strict`. Keep them so cache hits match
+/// fresh results.
 fn off_host_urls(
     urls: &HashMap<String, UrlEntry>,
     domains: &[String],
@@ -188,7 +186,6 @@ pub async fn process_domains_with_cache(
         if !args.incremental {
             if let Some(cached_entry) = cache.get_fresh(&cache_key, args.cache_ttl).await? {
                 verbose_print(args, format!("Using cached results for domain: {domain}"));
-                // Cached URLs carry no provider or metadata: an empty entry.
                 cached_urls += cached_entry.urls.len();
                 for url in cached_entry.urls {
                     final_result.urls.entry(url).or_default();
@@ -237,7 +234,6 @@ pub async fn process_domains_with_cache(
     )
     .await;
 
-    // Carry the provider stats from the fresh run through to the caller.
     final_result.stats = fresh_run.stats;
     final_result.stats.extend(cache_stats);
 
@@ -246,11 +242,9 @@ pub async fn process_domains_with_cache(
     } else {
         off_host_urls(&fresh_run.urls, &domains_to_process, args.subs)
     };
-    // Off-host URLs from several fetched targets cannot be filed under the one
-    // that returned them; filing them under every target would leak one
-    // target's URLs into another's hit. An `--incremental` run files them
-    // under every target anyway: dropping them from the baselines would
-    // either drop them from the output or report them as new on every run.
+    // A multi-target fetch does not retain which target returned each off-host URL.
+    // Skip caching that result unless running incrementally. Incremental runs
+    // include off-host URLs in each baseline so they are reported as new only once.
     let unattributable = !args.incremental && !off_host.is_empty() && domains_to_process.len() > 1;
     let off_host = if unattributable {
         HashSet::new()
@@ -267,7 +261,6 @@ pub async fn process_domains_with_cache(
         for domain in &domains_to_process {
             let cache_key = create_cache_key(domain, args);
 
-            // Emit only what the baseline hadn't seen; it absorbs the rest.
             let new_urls = cache
                 .update_baseline(&cache_key, domain_urls(domain))
                 .await?;
@@ -546,7 +539,6 @@ mod tests {
         args.exclude_providers = KEYED_PROVIDER_IDS.iter().map(|s| s.to_string()).collect();
         args.incremental = true;
 
-        // Seed the cache so the domain is a hit on the run below.
         let key = create_cache_key("example.com", &args);
         cache
             .store_urls(
@@ -582,7 +574,6 @@ mod tests {
             ["example.com"],
             "a cached domain must be fetched once, not once per code path"
         );
-        // Only the URL the baseline hadn't seen is reported.
         assert_eq!(
             result.urls.keys().collect::<Vec<_>>(),
             vec!["https://example.com/new"]
@@ -664,7 +655,6 @@ mod tests {
         let hit = sorted(&hit_run);
         assert_eq!(miss.len(), 2);
         assert_eq!(hit, miss);
-        // `--stats` on a full hit reports what the cache served.
         let rows: Vec<_> = hit_run
             .stats
             .iter()

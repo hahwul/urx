@@ -52,8 +52,6 @@ fn apply_config_layers(args: &mut Args, provided: &CliProvided) -> Result<()> {
 
     Config::load(args)?.apply_to_args(args, provided);
 
-    // The provider-config file is separate from the main config and overrides
-    // it, but still loses to anything supplied on the CLI or in the environment.
     config::ProviderKeysConfig::load(args)?.apply_to_args(args, supplied);
 
     Ok(())
@@ -85,8 +83,7 @@ async fn collect_urls(
     stream_sink: &mut Option<Arc<output::StreamSink>>,
     header: &mut Option<indicatif::ProgressBar>,
 ) -> Result<ProviderRunResult> {
-    // File input skips provider processing entirely. Every URL is attributed to
-    // "file" so downstream `--show-sources` stays consistent.
+    // Attribute file input to `file` for both `--show-sources` and `--stats`.
     let read_started = std::time::Instant::now();
     if let Some(urls) = read_urls_from_files(args)? {
         let elapsed = read_started.elapsed();
@@ -95,7 +92,6 @@ async fn collect_urls(
         let mut url_map: std::collections::HashMap<String, runner::UrlEntry> =
             std::collections::HashMap::new();
         for url in urls {
-            // File input carries no archive metadata — only the URL was read.
             url_map
                 .entry(url)
                 .or_default()
@@ -103,19 +99,13 @@ async fn collect_urls(
         }
         return Ok(ProviderRunResult {
             urls: url_map,
-            // `--stats` must not fall silent just because the URLs came from a
-            // file rather than a provider: an explicit flag printing nothing at
-            // all reads as "the run collected nothing". Labelled "file", the
-            // same source name `--show-sources` gives these URLs. `error_count`
-            // is honestly 0 — `read_urls_from_files` propagates the first
-            // failure, so reaching here means every file was read.
+            // File read errors propagate before this point, so the error count is zero.
             stats: vec![ProviderStats {
                 name: "file".to_string(),
                 url_count,
                 error_count: 0,
                 partial_count: 0,
                 elapsed,
-                // Reading local files has no deadline to be cut off by.
                 aborted: false,
             }],
             incomplete_domains: Default::default(),
@@ -123,10 +113,6 @@ async fn collect_urls(
     }
 
     if domains.is_empty() {
-        // A usage error, not a successful empty run: reported through the
-        // `Result` so the process exits non-zero. Printing it and returning
-        // `Ok` made `urx | wc -l` in a script look like a target that simply
-        // has no archived URLs.
         return Err(anyhow::anyhow!(
             "No domains provided. Pass DOMAINS positionally, use --domain-list FILE, or pipe them through stdin."
         ));
@@ -223,8 +209,6 @@ async fn run_testers(
     .await;
 
     if let Some(stats) = archive_stats {
-        // The number that justifies the feature: how many requests the digest
-        // deduplication saved, relative to fetching one body per URL.
         verbose_print(
             args,
             format!(
@@ -244,8 +228,6 @@ async fn run_testers(
         }
     }
 
-    // Where the corpus went is worth saying without -v: the files are the
-    // point of the flag, and nothing else in the output mentions them.
     if let Some(archive) = body_archive {
         if !args.silent {
             progress_manager.note(format!(
@@ -366,7 +348,6 @@ fn main() -> Result<()> {
 }
 
 async fn run() -> Result<()> {
-    // Wall-clock for the whole run, reported in the notification.
     let started = std::time::Instant::now();
     let (mut args, provided) = cli::parse_args();
 
@@ -382,7 +363,6 @@ async fn run() -> Result<()> {
 
     apply_config_layers(&mut args, &provided)?;
 
-    // Honor --no-color / NO_COLOR before any styled output is produced.
     configure_colors(&args);
 
     // After the config layers, unlike the two above: a config file's API keys
@@ -391,11 +371,8 @@ async fn run() -> Result<()> {
         return print_provider_list(&args);
     }
 
-    // `urx cache …` is its own errand: it reports on the store rather than
-    // scanning anything, so it returns before the network settings, the
-    // progress UI, and the domain collection that would otherwise block on
-    // stdin. It runs *after* the config layers, though, so `[cache]` in the
-    // config file points it at the same database a scan would use.
+    // Load cache settings before dispatching the cache subcommand, which can
+    // finish without reading targets or setting up the network.
     if let Some(command) = &args.command {
         return cache::run_command(&args, command).await;
     }
@@ -421,14 +398,9 @@ async fn run() -> Result<()> {
     let progress_manager =
         ProgressManager::new(args.no_progress || args.silent || streams_to_terminal);
 
-    // Validate stream combinations before reading stdin, since rejecting an
-    // invalid option must not wait for piped input to close.
+    // Reject invalid options before stdin fallback can block waiting for input.
     validate_stream_options(&args)?;
-    // Same reason: a --scope-file urx cannot parse, or a --meta-* value it
-    // cannot honour, is otherwise only discovered once collection has finished.
     validate_result_filters(&args)?;
-    // Provider selection is independent of the targets, so reject mistakes
-    // before a stdin fallback can block waiting for input.
     validate_selection_flags(&args)?;
 
     // Resolve targets once before constructing any result path. The validator
@@ -552,13 +524,8 @@ mod tests {
     use clap::Parser;
     use std::io::Write;
 
-    /// A run with nothing to scan must fail, not report success.
-    ///
-    /// `--domain-list` is used rather than an empty argv because
-    /// [`collect_domains`] falls back to reading stdin when no target was named
-    /// at all, which would block the test. A file holding only unusable entries
-    /// exercises the same "zero effective targets" path without it — and is
-    /// itself a case that used to exit 0 while scanning nothing.
+    /// Use a domain-list file with no valid targets to exercise the empty case
+    /// without falling back to a blocking stdin read.
     #[tokio::test]
     async fn no_effective_targets_is_a_usage_error() {
         let mut file = tempfile::NamedTempFile::new().unwrap();
@@ -587,8 +554,7 @@ mod tests {
         assert!(err.to_string().contains("No domains provided"), "{err}");
     }
 
-    /// Regression: `--stream -o FILE` created (truncated) the file before the
-    /// startup checks, so a usage error wiped the previous run's results.
+    /// A usage error must leave an existing streaming output file intact.
     #[tokio::test]
     async fn a_failed_stream_startup_leaves_the_output_file_alone() {
         let mut targets = tempfile::NamedTempFile::new().unwrap();
@@ -763,11 +729,7 @@ mod tests {
         .await
     }
 
-    /// Regression: `--files` short-circuits before `initialize_providers`, so
-    /// none of the selection flags were validated on that path. A misspelled
-    /// `--preset` was the damaging case — presets *are* applied to file input,
-    /// so `--preset only-jss` silently emitted every URL, which reads as a
-    /// filter that matched everything.
+    /// File input bypasses provider initialization but still applies presets.
     #[tokio::test]
     async fn selection_flags_are_validated_for_file_input_too() {
         let file = temp_urls();
@@ -803,10 +765,7 @@ mod tests {
             .is_ok());
     }
 
-    /// Regression: file input reported `stats: Vec::new()`, and
-    /// `print_provider_stats` returns early on an empty slice — so an explicit
-    /// `--stats` printed absolutely nothing, which reads as "the run collected
-    /// nothing" rather than "these URLs did not come from a provider".
+    /// File input contributes its own row to `--stats`.
     #[tokio::test]
     async fn file_input_reports_a_stats_row() {
         let file = temp_urls();

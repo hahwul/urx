@@ -243,7 +243,6 @@ pub fn build_host_validator(args: &Args, domains: &[String]) -> Option<HostValid
 /// nothing on every URL.
 pub fn build_url_filter(args: &Args) -> Result<UrlFilter> {
     let mut url_filter = UrlFilter::new();
-    // Presets seed the filter; the explicit flags below are combined with them.
     if !args.preset.is_empty() {
         url_filter.apply_presets(&args.preset);
     }
@@ -1021,9 +1020,9 @@ pub fn archive_captures(
                 (&key != url).then(|| (key, capture.clone()))
             })
             .collect();
+        // Fixed-width timestamps sort chronologically as strings.
         for (key, capture) in aliases {
             match captures.get(&key) {
-                // 14-digit timestamps order lexicographically.
                 Some(existing) if existing.timestamp >= capture.timestamp => {}
                 _ => {
                     captures.insert(key, capture);
@@ -1067,10 +1066,6 @@ pub fn build_archive_body_extractor(
     // With --expand-specs also on, an archived specification is read as one
     // rather than run through the HTML link extractor.
     extractor.with_expand_specs(args.expand_specs);
-    // --- archived JS ---
-    // And with --extract-js-endpoints also on, an archived script is mined the
-    // way the live path mines a live one. This is the combination that reaches
-    // a bundle the site no longer serves under that build-hash name.
     extractor.with_extract_js_endpoints(args.extract_js_endpoints);
 
     if let Some(dir) = &args.archive_body_dir {
@@ -1247,7 +1242,6 @@ mod tests {
             ]
         );
 
-        // ...and it stays off unless asked for.
         args.dedup_similar = false;
         assert_eq!(
             apply_url_transformations(&args, urls.clone(), &ProgressManager::new(true)).len(),
@@ -1347,13 +1341,11 @@ mod tests {
             .unwrap()
             .expect("--extract-links must build a filter");
 
-        // Extension filter applies...
         assert_eq!(
             filter.accept("https://example.com/app.js").as_deref(),
             Some("https://example.com/app.js")
         );
         assert!(filter.accept("https://example.com/index.html").is_none());
-        // ...and so does strict host validation, which is on by default.
         assert!(filter.accept("https://ads.tracker.net/a.js").is_none());
     }
 
@@ -1415,7 +1407,6 @@ mod tests {
             .urls
             .insert("https://example.com/b".to_string(), undigested);
 
-        // A URL from a provider without a capture index has nothing to replay.
         run_result
             .urls
             .insert("https://example.com/c".to_string(), UrlEntry::default());
@@ -1455,7 +1446,6 @@ mod tests {
         }
 
         let captures = archive_captures(&run_result, true);
-        // The newer capture wins when two URLs normalise to one.
         assert_eq!(
             captures["https://example.com/about"].timestamp,
             "20200101000000"
@@ -1529,8 +1519,6 @@ mod tests {
 
     #[test]
     fn test_extract_links_filter_skips_host_validation_for_file_input() {
-        // With --files there is no queried domain to validate against, matching
-        // how the batch path treats file input.
         let args = Args::parse_from(["urx", "--extract-links", "--files", "urls.txt", "--silent"]);
         let filter = build_extracted_link_filter(&args, &target_domains(&args))
             .unwrap()
@@ -1584,7 +1572,6 @@ mod tests {
         args.domain_list = vec![file.path().to_path_buf()];
 
         let domains = collect_domains(&args)?;
-        // Positional first, file second, dedupe keeps first occurrence.
         assert_eq!(
             domains,
             vec!["example.com", "another.test", "from-file.test"]
@@ -1818,7 +1805,6 @@ mod tests {
             "same path should fold into one: {merged:?}"
         );
 
-        // ...and it stays off when the flag isn't set.
         let mut args = build_test_args();
         args.merge_endpoint = false;
         let urls = vec![
@@ -1924,7 +1910,6 @@ mod tests {
         args.expand_specs = true;
         assert_eq!(build_testers(&args, &settings).len(), 4);
 
-        // The flag alone builds nothing when it is off.
         let args = build_test_args();
         assert!(build_testers(&args, &settings).is_empty());
     }

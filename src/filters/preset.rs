@@ -308,10 +308,8 @@ const TOKEN_PARAM_SUFFIXES: &[&str] = &[
     "googleaccessid",
 ];
 
-/// `…token` names that are not credentials: anti-CSRF nonces and pagination
-/// cursors. Left in, they would be most of what the preset returns.
-// ponytail: a suffix list, so `fb_page_token` is lost to `pagetoken`. Split
-// names into words if a real credential turns up under one of these.
+/// Suffixes for CSRF nonces and pagination cursors. A credential parameter
+/// ending in one of these suffixes (such as `fb_page_token`) is also excluded.
 const NOT_TOKEN_SUFFIXES: &[&str] = &[
     "csrftoken",
     "xsrftoken",
@@ -342,12 +340,9 @@ const MIN_TOKEN_LEN: usize = 8;
 /// without one is rare; `undefined`, `facebook` and `YOUR_API_KEY` are not.
 const LONG_TOKEN_LEN: usize = 20;
 
-/// Credentials recognisable by their own shape, wherever they sit in the URL:
-/// a JWT (as often a path segment — `/verify/eyJ…` — as a parameter) and a
-/// Google API key (which travels as a plain `key=`, a name far too generic to
-/// list above). Case-sensitive, so it is run on the URL as collected.
-// ponytail: two shapes, the ones a parameter name cannot catch. Not a secret
-// scanner — pipe the output to trufflehog/gitleaks for vendor token formats.
+/// Case-sensitive patterns for JWTs and Google API keys anywhere in a URL.
+/// Match against the original URL so path segments and generic parameter
+/// names such as `key` are covered.
 static TOKEN_SHAPES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.|AIza[0-9A-Za-z_-]{35}")
         .expect("TOKEN_SHAPES is a valid regex")
@@ -714,7 +709,6 @@ mod tests {
         let preset = FilterPreset::NoImages;
         let exclude_extensions = preset.get_exclude_extensions();
 
-        // Should exclude all image extensions
         assert!(exclude_extensions.contains(&"png".to_string()));
         assert!(exclude_extensions.contains(&"jpg".to_string()));
         assert!(exclude_extensions.contains(&"jpeg".to_string()));
@@ -722,7 +716,6 @@ mod tests {
         assert!(exclude_extensions.contains(&"svg".to_string()));
         assert!(exclude_extensions.contains(&"webp".to_string()));
 
-        // Should not exclude non-image extensions
         let js_found = exclude_extensions.iter().any(|ext| ext == "js");
         let css_found = exclude_extensions.iter().any(|ext| ext == "css");
         assert!(!js_found);
@@ -735,14 +728,12 @@ mod tests {
         let extensions = preset.get_extensions();
         let exclude_extensions = preset.get_exclude_extensions();
 
-        // Should include JS extensions
         assert!(extensions.contains(&"js".to_string()));
         assert!(extensions.contains(&"jsx".to_string()));
         // `ts` is an MPEG-TS segment, a video; `tsx` is unambiguous.
         assert!(!extensions.contains(&"ts".to_string()));
         assert!(extensions.contains(&"tsx".to_string()));
 
-        // Should not exclude any extensions
         assert!(exclude_extensions.is_empty());
     }
 
@@ -751,7 +742,6 @@ mod tests {
         let preset = FilterPreset::OnlyStyle;
         let extensions = preset.get_extensions();
 
-        // Should include CSS extensions
         assert!(extensions.contains(&"css".to_string()));
         assert!(extensions.contains(&"scss".to_string()));
         assert!(extensions.contains(&"sass".to_string()));
@@ -1080,14 +1070,12 @@ mod tests {
         let preset = FilterPreset::NoFonts;
         let exclude_extensions = preset.get_exclude_extensions();
 
-        // Should exclude all font extensions
         assert!(exclude_extensions.contains(&"ttf".to_string()));
         assert!(exclude_extensions.contains(&"otf".to_string()));
         assert!(exclude_extensions.contains(&"woff".to_string()));
         assert!(exclude_extensions.contains(&"woff2".to_string()));
         assert!(exclude_extensions.contains(&"eot".to_string()));
 
-        // Should not include any extensions
         assert!(preset.get_extensions().is_empty());
     }
 
@@ -1096,7 +1084,6 @@ mod tests {
         let preset = FilterPreset::NoDocuments;
         let exclude_extensions = preset.get_exclude_extensions();
 
-        // Should exclude all document extensions
         assert!(exclude_extensions.contains(&"pdf".to_string()));
         assert!(exclude_extensions.contains(&"doc".to_string()));
         assert!(exclude_extensions.contains(&"docx".to_string()));
@@ -1105,7 +1092,6 @@ mod tests {
         assert!(exclude_extensions.contains(&"ppt".to_string()));
         assert!(exclude_extensions.contains(&"pptx".to_string()));
 
-        // Should not include any extensions
         assert!(preset.get_extensions().is_empty());
     }
 
@@ -1114,7 +1100,6 @@ mod tests {
         let preset = FilterPreset::NoVideos;
         let exclude_extensions = preset.get_exclude_extensions();
 
-        // Should exclude all video extensions
         assert!(exclude_extensions.contains(&"mp4".to_string()));
         assert!(exclude_extensions.contains(&"mkv".to_string()));
         assert!(exclude_extensions.contains(&"avi".to_string()));
@@ -1122,7 +1107,6 @@ mod tests {
         assert!(exclude_extensions.contains(&"wmv".to_string()));
         assert!(exclude_extensions.contains(&"webm".to_string()));
 
-        // Should not include any extensions
         assert!(preset.get_extensions().is_empty());
     }
 
@@ -1131,7 +1115,6 @@ mod tests {
         let preset = FilterPreset::NoAudio;
         let exclude_extensions = preset.get_exclude_extensions();
 
-        // Should exclude all audio extensions
         assert!(exclude_extensions.contains(&"mp3".to_string()));
         assert!(exclude_extensions.contains(&"wav".to_string()));
         assert!(exclude_extensions.contains(&"flac".to_string()));
@@ -1139,7 +1122,6 @@ mod tests {
         assert!(exclude_extensions.contains(&"ogg".to_string()));
         assert!(exclude_extensions.contains(&"m4a".to_string()));
 
-        // Should not include any extensions
         assert!(preset.get_extensions().is_empty());
     }
 

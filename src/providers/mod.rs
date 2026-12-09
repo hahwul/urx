@@ -35,10 +35,7 @@ pub use vt::VirusTotalProvider;
 pub use wayback::WaybackMachineProvider;
 pub use zoomeye::ZoomEyeProvider;
 
-/// Provider trait for URL discovery services
-///
-/// This trait defines common operations for classes that fetch URLs
-/// from various external sources like archives and crawlers.
+/// Common interface for URL discovery providers.
 #[async_trait]
 pub trait Provider: Send + Sync {
     /// Create a boxed clone of this provider
@@ -64,7 +61,6 @@ pub trait Provider: Send + Sync {
             .await
     }
 
-    // Configuration options
     /// Include or exclude subdomains in the search
     fn with_subdomains(&mut self, include: bool);
 

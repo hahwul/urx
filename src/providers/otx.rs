@@ -9,7 +9,6 @@ use crate::network::client::{is_retryable_status, send_with_retry};
 use crate::network::NetConfig;
 use crate::progress::ProgressReporter;
 
-// Helper function to deserialize null as default value for i32
 fn deserialize_null_i32<'de, D>(deserializer: D) -> Result<i32, D::Error>
 where
     D: Deserializer<'de>,
@@ -202,12 +201,7 @@ impl Provider for OTXProvider {
 
                     reporter.detail(format!("{} URLs…", all_urls.len()));
 
-                    // Stop when this page returned nothing (there is no more
-                    // data, even if the server still claims `has_next`), or when
-                    // the API reports no further pages. A full page with
-                    // `has_next` absent (some responses omit it) is treated as
-                    // "maybe more", so a single trailing empty fetch confirms the
-                    // end rather than truncating at page one.
+                    // Some responses omit `has_next`. A full page may still have a successor.
                     let page_full = page_len as u32 >= OTX_RESULTS_LIMIT;
                     if page_len == 0 || !has_next.unwrap_or(page_full) {
                         break;
@@ -221,17 +215,11 @@ impl Provider for OTXProvider {
                     if all_urls.is_empty() {
                         return Err(e);
                     }
-                    // We're returning a truncated result. Flag it so the runner
-                    // marks the line partial and warns, rather than presenting an
-                    // incomplete crawl as a clean success.
                     reporter.mark_partial();
                     break;
                 }
             }
 
-            // The run asked us to stop (--max-time elapsed, or Ctrl-C).
-            // Hand back the pages already walked instead of losing them to
-            // the hard cancel after the runner's grace window.
             if reporter.stop_requested() {
                 reporter.mark_partial();
                 break;

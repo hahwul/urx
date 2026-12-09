@@ -110,7 +110,6 @@ impl UrlFilter {
     pub fn apply_presets(&mut self, presets: &[String]) -> &mut Self {
         for preset_str in presets {
             if let Some(preset) = FilterPreset::from_str(preset_str) {
-                // Merge preset extensions with existing ones
                 self.extensions
                     .extend(normalize_extensions(preset.get_extensions()));
                 self.exclude_extensions
@@ -123,7 +122,6 @@ impl UrlFilter {
 
     /// Set extensions to include
     pub fn with_extensions(&mut self, extensions: Vec<String>) -> &mut Self {
-        // Merge with existing extensions instead of replacing
         self.extensions.extend(normalize_extensions(extensions));
         self
     }
@@ -137,14 +135,12 @@ impl UrlFilter {
 
     /// Set patterns to include
     pub fn with_patterns(&mut self, patterns: Vec<String>) -> &mut Self {
-        // Merge with existing patterns instead of replacing
         self.patterns.extend(normalize_patterns(patterns));
         self
     }
 
     /// Set patterns to exclude
     pub fn with_exclude_patterns(&mut self, exclude_patterns: Vec<String>) -> &mut Self {
-        // Merge with existing exclude_patterns instead of replacing
         self.exclude_patterns
             .extend(normalize_patterns(exclude_patterns));
         self
@@ -207,7 +203,6 @@ impl UrlFilter {
             }
         }
 
-        // Skip if URL doesn't match the length criteria
         if let Some(min) = self.min_length {
             if url.len() < min {
                 return false;
@@ -237,10 +232,8 @@ impl UrlFilter {
                 .is_some_and(|stem| !stem.is_empty())
         };
 
-        // Compute url_lower once per URL if needed
         let mut url_lower = None;
 
-        // Check exclusions first
         if self
             .exclude_extensions
             .iter()
@@ -316,7 +309,6 @@ impl UrlFilter {
             .cloned()
             .collect();
 
-        // Sort the results for consistent output
         result.sort();
         result
     }
@@ -894,12 +886,12 @@ mod tests {
         filter.with_extensions(vec!["js".to_string(), "png".to_string()]);
 
         let urls: HashSet<String> = vec![
-            "script.js",           // Invalid URL, has allowed extension
-            "/path/to/image.png",  // Invalid URL, has allowed extension
-            "style.css",           // Invalid URL, disallowed extension
-            "readme.txt",          // Invalid URL, disallowed extension
-            "no_extension",        // Invalid URL, no extension
-            "image.png?version=1", // Invalid URL with query param
+            "script.js",
+            "/path/to/image.png",
+            "style.css",
+            "readme.txt",
+            "no_extension",
+            "image.png?version=1",
         ]
         .into_iter()
         .map(String::from)

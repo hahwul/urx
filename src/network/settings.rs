@@ -147,8 +147,8 @@ mod tests {
         let args = Args::parse_from(["urx", "example.com"]);
         let settings = NetworkSettings::from_args(&args).unwrap();
 
-        assert_eq!(settings.timeout, 120); // Default timeout in args is 120
-        assert_eq!(settings.retries, 2); // Default retries in args is 2
+        assert_eq!(settings.timeout, 120);
+        assert_eq!(settings.retries, 2);
         assert!(!settings.random_agent);
         assert!(!settings.insecure);
         assert_eq!(settings.parallel, 5);

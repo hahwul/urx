@@ -18,7 +18,6 @@ impl SqliteCache {
     pub async fn new<P: AsRef<Path>>(db_path: P) -> Result<Self> {
         let db_path = db_path.as_ref().to_path_buf();
 
-        // Create parent directory if it doesn't exist
         if let Some(parent) = db_path.parent() {
             tokio::fs::create_dir_all(parent)
                 .await
@@ -50,7 +49,6 @@ impl SqliteCache {
             )
             .context("Failed to create cache table")?;
 
-            // Create index for better performance
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_cache_key ON url_cache(cache_key)",
                 [],

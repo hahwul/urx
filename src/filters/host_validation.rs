@@ -163,14 +163,11 @@ impl HostValidator {
     /// prefix, when it named one.
     pub fn is_valid_host(&self, url_str: &str) -> bool {
         let Ok(url) = Url::parse(url_str) else {
-            // If we can't parse the URL, consider it invalid
             return false;
         };
         let Some(host) = url.host_str() else {
-            // ...and likewise when it has no host at all
             return false;
         };
-        // Normalize the host for comparison (lowercase and strip trailing dot)
         let normalized_host = host.to_lowercase();
         let host_stripped = normalized_host.trim_end_matches('.');
 
@@ -219,11 +216,10 @@ mod tests {
         assert!(validator.is_valid_host("http://example.com"));
         assert!(validator.is_valid_host("https://test.org/page?query=value"));
 
-        // Test edge cases with unusual characters in the host
-        assert!(validator.is_valid_host("https://example.com.")); // Trailing dot should be valid
-        assert!(!validator.is_valid_host("https://.example.com")); // Leading dot
-        assert!(!validator.is_valid_host("https://-example.com")); // Leading hyphen
-        assert!(!validator.is_valid_host("https://example-.com")); // Trailing hyphen
+        assert!(validator.is_valid_host("https://example.com."));
+        assert!(!validator.is_valid_host("https://.example.com"));
+        assert!(!validator.is_valid_host("https://-example.com"));
+        assert!(!validator.is_valid_host("https://example-.com"));
 
         // Test URLs with no host
         assert!(!validator.is_valid_host("file:///path/to/file"));

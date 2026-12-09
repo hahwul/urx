@@ -41,13 +41,8 @@ pub fn read_urls(file_path: &Path) -> Result<Vec<String>> {
         .with_context(|| format!("Failed to open WARC file: {}", file_path.display()))?;
     let (file, magic) = super::peek(file, file_path)?;
 
-    // WARCs are routinely gigabytes, and this reader used to collect every
-    // matching line with no bound at all — unlike the URLTeam and sitemap
-    // readers, which have capped their input from the start. Lines are read
-    // lossily because a WARC embeds raw response bodies: binary content must
-    // not abort the read.
-    // WARC files are often distributed as gzip streams, one member per record;
-    // the decompressed byte cap still applies to the whole file.
+    // Bound the decompressed input and URL count across the whole WARC,
+    // including gzip streams with one member per record.
     let (urls, url_capped, byte_capped, _, line_capped) = super::collect_maybe_gzip(
         file,
         &magic,

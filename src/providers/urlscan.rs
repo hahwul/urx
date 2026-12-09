@@ -133,7 +133,6 @@ impl Provider for UrlscanProvider {
         // (see `fetch_page`); a key only raises the limits and enables
         // rotation.
 
-        // Use the url crate for encoding the domain
         let encoded_domain =
             url::form_urlencoded::byte_serialize(domain.as_bytes()).collect::<String>();
 
@@ -175,10 +174,6 @@ impl Provider for UrlscanProvider {
                     if all_urls.is_empty() {
                         return Err(e);
                     }
-                    // ...and flags them as truncated. Without this the run
-                    // reports a clean ✓ over an incomplete crawl, which is
-                    // indistinguishable from "the domain really has this few
-                    // URLs".
                     reporter.mark_partial();
                     break;
                 }
@@ -191,7 +186,6 @@ impl Provider for UrlscanProvider {
                 break;
             }
 
-            // Capture the cursor before consuming the results.
             let next_cursor = response
                 .results
                 .last()
@@ -203,9 +197,6 @@ impl Provider for UrlscanProvider {
             }
 
             reporter.detail(format!("{} URLs…", all_urls.len()));
-            // The run asked us to stop (--max-time elapsed, or
-            // Ctrl-C). Hand back the pages already walked instead of
-            // losing them to the hard cancel after the grace window.
             if reporter.stop_requested() {
                 reporter.mark_partial();
                 break;
@@ -672,7 +663,6 @@ mod tests {
         // Create a mock server - use new_async to avoid nested runtime issues
         let mut mock_server = mockito::Server::new_async().await;
 
-        // Create a mock response
         let mock_response = r#"{
             "status": 200,
             "results": [
@@ -698,7 +688,6 @@ mod tests {
             "has_more": false
         }"#;
 
-        // Setup the mock
         let _m = mock_server
             .mock("GET", "/api/v1/search/")
             .match_query(mockito::Matcher::Regex(
