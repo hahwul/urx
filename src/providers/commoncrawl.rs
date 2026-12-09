@@ -284,7 +284,6 @@ mod tests {
         assert!(result.is_ok());
 
         let records = result.unwrap();
-        // Should be deduped and sorted
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].url, "https://example.com/page1");
         assert_eq!(records[1].url, "https://example.com/page2");

@@ -219,8 +219,7 @@ pub fn validate_selection_flags(args: &Args) -> Result<()> {
     // else — and the well-formed ones become ids the other flags may name.
     let dynamic_ids = cdx_endpoint_ids(args)?;
     validate_provider_ids(&trimmed_ids(&args.providers), "--providers", &dynamic_ids)?;
-    // A misspelled preset used to be dropped in silence, producing an
-    // unfiltered run that looked like the filter had matched everything.
+    // Validate preset names before collecting URLs so a typo cannot bypass filtering.
     validate_presets(&args.preset)?;
     // Compiled here and thrown away: the point is to fail on a malformed
     // pattern now, at startup, rather than after minutes of fetching — or, on
@@ -246,8 +245,7 @@ pub fn initialize_providers(
     let selected = effective_provider_ids(args);
     let enabled: HashSet<&str> = selected.iter().map(String::as_str).collect();
 
-    // Predicates the archives evaluate for us. Built once so a malformed date
-    // warns a single time rather than once per provider per domain.
+    // Build once so a malformed date warns only once per run.
     let archive_filters = build_archive_filters(args);
     warn_about_inert_archive_filters(args, &selected, &archive_filters);
 
@@ -255,9 +253,6 @@ pub fn initialize_providers(
     let mut names: Vec<String> = Vec::new();
     let mut limiters = HashMap::new();
 
-    // Every provider is registered the same way; the macro keeps the shared
-    // `args`/`network_settings`/accumulator arguments out of ten call sites.
-    // Labels come from the catalog, the same names `--list-providers` shows.
     let label = |id: &str| provider_display_name(id).to_string();
     let archived_label = |id: &str| format!("{} (archived)", provider_display_name(id));
     macro_rules! register {
@@ -459,7 +454,6 @@ mod tests {
         ]);
         let f = build_archive_filters(&args);
 
-        // Partial dates pad toward opposite ends of the range.
         assert_eq!(f.from.as_deref(), Some("20200101000000"));
         assert_eq!(f.to.as_deref(), Some("20211231235959"));
         assert_eq!(f.status, vec!["200"]);
@@ -643,14 +637,12 @@ mod tests {
         let _env_lock = ENV.lock().unwrap();
         let _guard = EnvGuard::unset(&KEYED_ENV);
 
-        // Requested without a key: skipped (the message goes to stderr).
         let mut args = build_test_args();
         args.providers = vec!["wayback".to_string(), "bevigil".to_string()];
         let (providers, names) = initialize_providers(&args, &NetworkSettings::default()).unwrap();
         assert_eq!(providers.len(), 1, "bevigil has no key and must be skipped");
         assert_eq!(names, vec!["Wayback Machine"]);
 
-        // A key on the flag both enables and builds it.
         args.providers = vec!["wayback".to_string()];
         args.bevigil_api_key = vec!["k".to_string()];
         assert_eq!(effective_provider_ids(&args), vec!["wayback", "bevigil"]);
@@ -658,7 +650,6 @@ mod tests {
         assert_eq!(providers.len(), 2);
         assert_eq!(names, vec!["Wayback Machine", "BeVigil"]);
 
-        // ...and so does the environment variable, on --all-providers too.
         drop(_guard);
         let _guard = EnvGuard::set(&[("URX_BEVIGIL_API_KEY", "env-key")]);
         let mut args = build_test_args();
@@ -785,7 +776,6 @@ mod tests {
         assert_eq!(providers.len(), 2);
         assert_eq!(names, vec!["Wayback Machine", "cdx:vefsafn.is"]);
 
-        // --all-providers includes them as well.
         args.all_providers = true;
         assert!(effective_provider_ids(&args)
             .iter()
@@ -865,7 +855,6 @@ mod tests {
             names,
             vec!["Wayback Machine", "Robots.txt", "Robots.txt (archived)"]
         );
-        // ...and the flag off means no archived instances at all.
         args.archived_discovery = false;
         let (_, names) = initialize_providers(&args, &NetworkSettings::default()).unwrap();
         assert_eq!(names, vec!["Wayback Machine", "Robots.txt"]);
@@ -884,7 +873,6 @@ mod tests {
         args.exclude_robots = false;
         assert_eq!(effective_provider_ids(&args), vec!["wayback", "robots"]);
 
-        // ...and an explicit exclusion still wins.
         args.exclude_robots = true;
         assert_eq!(effective_provider_ids(&args), vec!["wayback"]);
     }

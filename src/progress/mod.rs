@@ -4,43 +4,16 @@ use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
 
-/// Braille-dot spinner frames — the calm, ubiquitous "modern CLI" spinner.
-/// Cycled at ~80ms it reads as smooth, light motion that pairs with the thin
-/// rails below without competing with them for weight.
 pub const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-/// Thin "rail" fill for determinate bars: full `━`, a heavy `╸` leading head,
-/// and a light `─` track. The first char is "full", the last is "empty", and
-/// the middle ones render the leading edge — so a half cell shows the `╸` head
-/// rather than a hard jump. Reads as a slim accent line, not a heavy block.
+/// Determinate bar glyphs ordered by fill level. The middle glyphs
+/// represent the leading edge of a partially filled cell.
 const BAR_FILL: &str = "━━╸─";
 
-// Modern Rail palette (truecolor hex, applied directly inside the indicatif
-// templates below). `console` strips these automatically when stdout
-// isn't a TTY or NO_COLOR is set, so every state stays legible in monochrome.
-//
-//   #5ad1cd  accent      — rail fill, header/footer frame, Domains & Filtering
-//   #56b6f6  running     — spinner glyph; Testing bar fill
-//   #7ee787  success ✓
-//   #e3b341  partial ◐
-//   #f47067  error   ✗
-//   #c29bf5  transform   — Transform bar fill
-//   #3b424d  track       — unfilled portion of every rail
-//   #8b949e  dim         — elapsed timers, secondary message text
-//   #a7b6c2  label       — the `◇ <phase>` section labels
-
-/// Steady-tick interval for spinners and bars (ms). Fast enough to feel alive,
-/// slow enough not to flicker or burn CPU.
 const TICK_MS: u64 = 80;
 
-/// Style for a provider line while a fetch is in flight: the spinner is the
-/// gutter glyph (col 3), the bold provider name follows, a dimmed elapsed timer
-/// in a fixed column, then the free-form status message. Elapsed sits *before*
-/// the message (not after) so the elastic `{wide_msg}` absorbs slack at the line
-/// end — keeping the timer column aligned across rows instead of flung to the
-/// right edge on a wide terminal. The finished styles below drop `{spinner}` and
-/// bake a status glyph into the prefix so it lands in the *same* column — the
-/// row never shifts left when a fetch completes.
+/// Keep the elapsed timer aligned by letting `wide_msg` expand after it.
+/// Finished rows put a status glyph in the same column as the spinner.
 pub fn provider_running_style() -> ProgressStyle {
     ProgressStyle::with_template(
         "  {spinner:.#56b6f6.bold} {prefix:.bold} {elapsed:>5.#8b949e}  {wide_msg}",
@@ -76,22 +49,9 @@ pub fn provider_partial_style() -> ProgressStyle {
     provider_done_style("#e3b341", "#e3b341")
 }
 
-/// A run-wide "wrap up now" flag, shared by every [`ProgressReporter`] handed
-/// to a provider.
-///
-/// `--max-time` (and Ctrl-C) end a run by cancelling the provider tasks. A
-/// cancelled future is *dropped*, and a paginating provider accumulates its
-/// results in a local buffer until it returns — so every URL it had already
-/// paged in dies with the future. That is why a 90-second `--max-time` run over
-/// a domain with hundreds of thousands of captures yields zero URLs, despite
-/// `--max-time` being documented as "urx proceeds with whatever URLs have been
-/// collected so far".
-///
-/// The fix is cooperative: the runner raises this flag at the deadline and
-/// gives in-flight fetches a short grace window to notice. A provider that
-/// walks a cursor checks it between requests and takes the path it already has
-/// for a mid-walk failure — [`ProgressReporter::mark_partial`] and `break`,
-/// returning what it collected — instead of being cancelled with it.
+/// Cooperative stop signal shared by providers. On Ctrl-C or `--max-time`,
+/// providers get a brief window to return buffered results and mark them
+/// partial before their tasks are cancelled.
 #[derive(Clone, Debug, Default)]
 pub struct StopSignal(Arc<AtomicBool>);
 

@@ -59,9 +59,7 @@ impl RobotsProvider {
         provider
     }
 
-    /// A client for requests that go to an archive rather than the target,
-    /// i.e. everything `--archived-discovery` does. See
-    /// [`HttpClientConfig::without_headers`].
+    /// Build a client for archive requests without sending the target's headers.
     fn build_archive_client(&self) -> Result<Client> {
         self.net.http.clone().without_headers().build_client()
     }
@@ -323,7 +321,6 @@ impl Provider for RobotsProvider {
         let mut http_error: Option<anyhow::Error> = None;
         let mut body: Option<(&str, String)> = None;
 
-        // Try HTTPS first.
         match fetch_robots(&client, &https_url, limiter).await {
             RobotsFetch::Body(text) => body = Some(("https", text)),
             RobotsFetch::Absent => host_answered = true,
@@ -331,7 +328,6 @@ impl Provider for RobotsProvider {
         }
 
         if body.is_none() {
-            // If HTTPS didn't produce a robots.txt, try HTTP.
             let http_url = match (self.base_url_http.as_str(), self.base_url.as_str()) {
                 ("", "") => format!("http://{domain}/robots.txt"),
                 ("", base) | (base, _) => format!("{base}/robots.txt"),

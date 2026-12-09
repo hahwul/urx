@@ -249,7 +249,6 @@ pub async fn send_with_retry<T>(
     parse: impl Fn(StatusCode, String) -> Result<T>,
 ) -> Result<T> {
     let mut last_error = anyhow::anyhow!("no attempt made");
-    // Server-dictated wait for the *next* attempt, when it sent one.
     let mut next_delay: Option<Duration> = None;
     let mut attempts: u32 = 0;
 

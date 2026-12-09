@@ -88,7 +88,6 @@ mod tests {
     fn test_read_urls_from_gzip_file() -> Result<()> {
         let temp_file = NamedTempFile::new()?;
 
-        // Create gzip compressed content
         {
             let mut encoder =
                 GzEncoder::new(File::create(temp_file.path())?, Compression::default());

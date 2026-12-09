@@ -167,7 +167,6 @@ impl Provider for GitHubProvider {
                 }
             };
             if parsed.items.is_empty() {
-                // No more results — stop paginating.
                 break;
             }
             for item in parsed.items {
@@ -175,9 +174,6 @@ impl Provider for GitHubProvider {
                     extract_matching_urls(&m.fragment, domain, self.include_subdomains, &mut urls);
                 }
             }
-            // The run asked us to stop (--max-time elapsed, or Ctrl-C).
-            // Keep the pages already walked instead of losing them to the
-            // hard cancel after the grace window.
             if reporter.stop_requested() {
                 truncated = true;
                 break;

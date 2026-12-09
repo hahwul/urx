@@ -16,7 +16,7 @@ impl CacheKey {
     /// Create a new cache key from scan parameters
     pub fn new(domain: &str, providers: &[String], filters: &CacheFilters) -> Self {
         let mut providers = providers.to_vec();
-        providers.sort(); // Ensure consistent ordering
+        providers.sort();
 
         let filters_hash = filters.compute_hash();
 
@@ -260,7 +260,7 @@ mod tests {
         );
 
         assert_eq!(key.domain, "example.com");
-        assert_eq!(key.providers, vec!["cc", "wayback"]); // sorted
+        assert_eq!(key.providers, vec!["cc", "wayback"]);
         assert!(!key.filters_hash.is_empty());
     }
 
@@ -293,7 +293,7 @@ mod tests {
         };
 
         let filters2 = CacheFilters {
-            subs: false, // Different
+            subs: false,
             extensions: vec!["js".to_string()],
             strict: true,
             ..Default::default()
@@ -307,11 +307,11 @@ mod tests {
         let mut entry = CacheEntry::new(vec!["https://example.com".to_string()]);
 
         // Fresh entry should not be expired
-        assert!(!entry.is_expired(3600)); // 1 hour TTL
+        assert!(!entry.is_expired(3600));
 
         // Simulate old entry
         entry.timestamp = Utc::now() - chrono::Duration::hours(2);
-        assert!(entry.is_expired(3600)); // Should be expired
+        assert!(entry.is_expired(3600));
     }
 
     #[test]
@@ -388,7 +388,7 @@ mod tests {
 
         let filters2 = CacheFilters {
             subs: true,
-            extensions: vec!["php".to_string()], // Different
+            extensions: vec!["php".to_string()],
             strict: true,
             ..Default::default()
         };
@@ -407,7 +407,7 @@ mod tests {
 
         let filters2 = CacheFilters {
             subs: true,
-            patterns: vec!["api".to_string()], // Different
+            patterns: vec!["api".to_string()],
             strict: true,
             ..Default::default()
         };
@@ -427,7 +427,7 @@ mod tests {
 
         let filters2 = CacheFilters {
             subs: true,
-            min_length: Some(20), // Different
+            min_length: Some(20),
             max_length: Some(100),
             strict: true,
             ..Default::default()
@@ -448,7 +448,7 @@ mod tests {
         let filters2 = CacheFilters {
             subs: true,
             strict: true,
-            normalize_url: false, // Different
+            normalize_url: false,
             ..Default::default()
         };
 
@@ -467,7 +467,7 @@ mod tests {
         let filters2 = CacheFilters {
             subs: true,
             strict: true,
-            merge_endpoint: false, // Different
+            merge_endpoint: false,
             ..Default::default()
         };
 

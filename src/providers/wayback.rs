@@ -291,7 +291,6 @@ mod tests {
 
         let urls = urls_of(provider.fetch_urls("example.com").await.unwrap());
 
-        // Should return unique URLs sorted.
         assert_eq!(urls.len(), 2);
         assert_eq!(urls[0], "http://example.com/page1");
         assert_eq!(urls[1], "http://example.com/page2");

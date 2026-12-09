@@ -439,7 +439,6 @@ mod tests {
         let entries = vec![
             entry("old.test", 10, 7200),
             entry("fresh.test", 5, 60),
-            // Two configurations of the same domain collapse into one row.
             entry("fresh.test", 7, 30),
         ];
 
@@ -450,7 +449,6 @@ mod tests {
         assert_eq!(rows[0].entries, 2);
         assert_eq!(rows[0].urls, 12);
         assert_eq!(rows[0].expired_entries, 0);
-        // The newest of the two entries drives last_scan and the countdown.
         assert!(rows[0].ttl_remaining.unwrap() > 3500);
 
         assert_eq!(rows[1].domain, "old.test");
@@ -530,7 +528,6 @@ mod tests {
             redact_redis_url("redis://:hunter2@cache.internal:6379"),
             "redis://***@cache.internal:6379"
         );
-        // Nothing to hide, nothing changed.
         assert_eq!(
             redact_redis_url("redis://127.0.0.1:6379"),
             "redis://127.0.0.1:6379"

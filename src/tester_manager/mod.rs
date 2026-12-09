@@ -13,7 +13,6 @@ use crate::utils::verbose_print;
 
 /// Helper function to apply network settings to a tester
 pub fn apply_network_settings_to_tester(tester: &mut dyn Tester, settings: &NetworkSettings) {
-    // Skip applying settings if network scope doesn't include testers
     if settings.scope == NetworkScope::Providers {
         return;
     }
@@ -38,19 +37,11 @@ pub async fn process_urls_with_testers(
 ) -> Vec<output::UrlData> {
     verbose_print(args, "Applying testing options...");
 
-    // Create progress bar for testing
     let test_bar = progress_manager.create_test_bar(transformed_urls.len());
     test_bar.set_message("Preparing URL testing...");
 
-    // Process URLs with testers.
-    //
-    // Concurrency is bounded by --parallel. The previous implementation spawned
-    // one task per 10-URL chunk and launched them all at once, so a run over
-    // tens of thousands of URLs could open thousands of simultaneous
-    // connections — exhausting file descriptors and hammering the target. We
-    // instead stream URL chunks through `buffer_unordered`, keeping at most
-    // `parallel` chunks in flight at a time, and advance the progress bar as
-    // each URL actually completes (not when its task is merely scheduled).
+    // Keep at most `--parallel` chunks in flight and advance progress as
+    // each URL finishes.
     let parallel = args.parallel.max(1) as usize;
     let total = transformed_urls.len() as u64;
     let completed = Arc::new(AtomicU64::new(0));
@@ -62,12 +53,8 @@ pub async fn process_urls_with_testers(
     let extract_links =
         args.extract_links || args.extract_js_endpoints || args.archive_body || args.expand_specs;
     let silent = args.silent;
-    // With an --include-status allowlist, a URL whose status we could never
-    // resolve has not been shown to match it. Emitting it with a placeholder
-    // status would smuggle it past the very filter the user asked for — so an
-    // allowlist drops unresolvable URLs. An --exclude-status denylist is the
-    // other way round: a failed check matched nothing on the list, so the URL
-    // is kept (flagged) rather than silently discarded.
+    // An unresolved status fails an allowlist. It passes a denylist and
+    // is reported as a failed check.
     let drop_unresolved = !args.include_status.is_empty();
 
     let url_chunks: Vec<Vec<String>> = transformed_urls
@@ -97,18 +84,12 @@ pub async fn process_urls_with_testers(
                     let mut status_result = None;
                     let mut links_result: Option<Vec<output::UrlData>> = None;
 
-                    // Process URL with each tester
                     for (i, tester) in testers_clone.iter().enumerate() {
                         match tester.test_url(&url).await {
                             Ok(results) => {
                                 if i == 0 && check_status {
-                                    // Status checker results (first tester if check_status is enabled)
                                     status_result = Some(results);
                                 } else if extract_links {
-                                    // Link / JS-endpoint / archive-body
-                                    // extractor results. Any subset of these
-                                    // may run in the same pass, so accumulate
-                                    // rather than replace.
                                     links_result.get_or_insert_with(Vec::new).extend(results);
                                 }
                             }
@@ -120,14 +101,12 @@ pub async fn process_urls_with_testers(
                         }
                     }
 
-                    // Create UrlData for this URL
                     if let Some(status_urls) = status_result {
                         if status_urls.is_empty() {
                             rejected.push(url.clone());
                         }
                         result_urls.extend(status_urls);
                     } else {
-                        // If no status but URL should be included anyway
                         if check_status {
                             if drop_unresolved {
                                 rejected.push(url.clone());
@@ -144,9 +123,7 @@ pub async fn process_urls_with_testers(
                         }
                     }
 
-                    // If we have extracted links, add them to the result — after
-                    // putting them through the same filters, host validation and
-                    // views the primary URLs already passed.
+                    // Apply the same filters and views to discovered and input URLs.
                     if let Some(link_urls) = links_result {
                         for link in link_urls {
                             match &link_filter {
@@ -179,23 +156,13 @@ pub async fn process_urls_with_testers(
     }
     new_urls.retain(|u| !rejected.contains(&u.url));
 
-    // Sort URLs by their URL field, then collapse repeats.
-    //
-    // Every other path into the output is deduplicated — the batch path builds
-    // from a HashSet, the streaming sink keeps a `seen` set — but this one was
-    // not, and it is the one that manufactures duplicates. `--extract-links`
-    // emits every link found on every page, so a nav entry linked from a hundred
-    // pages was printed a hundred times; a discovered link that is also a
-    // primary URL was printed twice, once with a status and once without.
+    // Deduplicate here because testers can discover the same URL on multiple pages.
     new_urls.sort_by(|a, b| a.url.cmp(&b.url));
     new_urls.dedup_by(|dropped, kept| {
         if dropped.url != kept.url {
             return false;
         }
-        // Keep whichever copy carries the status — the whole record, so the
-        // title, location and content type the check found come with it; a
-        // checked URL rediscovered by the extractor must not lose them to the
-        // bare copy.
+        // Keep the checked record so deduplication preserves its response metadata.
         if kept.status.is_none() && dropped.status.is_some() {
             std::mem::swap(kept, dropped);
         }
@@ -276,9 +243,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_include_status_drops_urls_whose_status_never_resolved() {
-        // Regression: an unreachable URL was emitted with a placeholder
-        // "Status check failed" status even under --include-status 200, so the
-        // allowlist leaked URLs that were never shown to return 200.
         let out =
             run_failing_status_check(&["urx", "--is", "200", "--silent", "example.com"]).await;
         assert!(out.is_empty(), "{out:?}");
@@ -286,8 +250,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_plain_check_status_still_reports_the_failure() {
-        // Without an allowlist there is nothing to leak past, and the failure is
-        // itself information worth surfacing.
         let out =
             run_failing_status_check(&["urx", "--check-status", "--silent", "example.com"]).await;
         assert_eq!(out.len(), 1);
@@ -296,7 +258,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_exclude_status_keeps_urls_whose_status_never_resolved() {
-        // A denylist is the inverse: a failed check matched nothing on the list.
         let out =
             run_failing_status_check(&["urx", "--es", "404", "--silent", "example.com"]).await;
         assert_eq!(out.len(), 1);
@@ -343,9 +304,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_extracted_links_obey_the_extension_filter() {
-        // Regression: extracted links were appended raw, after the filters had
-        // already run over the primary list — so `-e js` still emitted non-JS
-        // links that the extractor happened to find.
         let mut filter = UrlFilter::new();
         filter.with_extensions(vec!["js".to_string()]);
         let link_filter = Some(Arc::new(ExtractedLinkFilter::new(
@@ -383,9 +341,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_extracted_links_obey_host_validation() {
-        // Strict host validation is on by default, but extracted links skipped
-        // it entirely — so every off-site link a page pointed at (ads, CDNs,
-        // social buttons) landed in the results.
         let link_filter = Some(Arc::new(ExtractedLinkFilter::new(
             UrlFilter::new(),
             UrlTransformer::default(),
@@ -416,8 +371,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_extracted_links_are_transformed_like_the_rest() {
-        // The show-only / normalize views applied to the primary list must apply
-        // to extracted links too, or the output mixes two different shapes.
         let transformer = UrlTransformer {
             show_only_path: true,
             ..Default::default()
@@ -446,9 +399,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_link_and_js_extractor_results_are_both_kept() {
-        // Both extractors can run in the same pass. Results used to be
-        // *replaced* per tester, so whichever ran last silently discarded the
-        // other's discoveries.
         use clap::Parser;
         let args = Args::parse_from([
             "urx",
@@ -536,8 +486,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_extracted_links_are_deduplicated() {
-        // Regression: every link found on every page was appended verbatim, so a
-        // nav entry present on many pages was printed once per page.
         use clap::Parser;
         let args = Args::parse_from(["urx", "--extract-links", "--silent", "example.com"]);
         let progress = ProgressManager::new(true);
@@ -628,7 +576,6 @@ mod tests {
         assert_eq!(out.len(), 2, "{out:?}");
         for entry in &out {
             assert_eq!(entry.status.as_deref(), Some("200 OK"), "{entry:?}");
-            // The whole checked record survives, not just its status.
             assert_eq!(entry.title.as_deref(), Some("Title"), "{entry:?}");
         }
     }
@@ -654,8 +601,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_status_filtered_url_is_not_brought_back_by_a_link() {
-        // Regression: /old was checked and excluded, but every page links to
-        // it, so the extractor re-added it without a status.
         use clap::Parser;
         let args = Args::parse_from([
             "urx",

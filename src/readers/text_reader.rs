@@ -9,10 +9,7 @@ pub fn read_urls(file_path: &Path) -> Result<Vec<String>> {
 
     let (file, head) = super::peek(file, file_path)?;
 
-    // Bounded like every other reader: `--files` takes whatever it is
-    // pointed at, and a plain-text list is the densest possible source of
-    // URL lines. Gzip is decoded by content, not by name: a piped or
-    // extension-less `.gz` list lands here, and as text it is only noise.
+    // Detect gzip by its header so piped and extensionless input can be decoded.
     let (urls, url_capped, byte_capped, _, line_capped) = super::collect_maybe_gzip(
         file,
         &head,
@@ -24,7 +21,6 @@ pub fn read_urls(file_path: &Path) -> Result<Vec<String>> {
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 return None;
             }
-            // Basic URL validation - must start with http or https
             if super::is_http_url(trimmed) {
                 Some(trimmed.to_string())
             } else {
@@ -58,9 +54,9 @@ mod tests {
         writeln!(temp_file, "https://example.com/page1")?;
         writeln!(temp_file, "http://example.org/page2")?;
         writeln!(temp_file, "# This is a comment")?;
-        writeln!(temp_file)?; // Empty line
+        writeln!(temp_file)?;
         writeln!(temp_file, "https://example.net/page3")?;
-        writeln!(temp_file, "not-a-url")?; // Invalid URL
+        writeln!(temp_file, "not-a-url")?;
         temp_file.flush()?;
 
         let urls = read_urls(temp_file.path())?;
@@ -75,9 +71,6 @@ mod tests {
 
     #[test]
     fn test_leading_utf8_bom_does_not_swallow_the_first_url() -> Result<()> {
-        // Regression: a BOM-prefixed list (what Notepad and Excel write by
-        // default) lost its first URL — the byte order mark made the line fail
-        // the "starts with http" check, and nothing said so.
         let mut temp_file = NamedTempFile::new()?;
         temp_file.write_all("\u{feff}https://example.com/first\n".as_bytes())?;
         writeln!(temp_file, "https://example.com/second")?;

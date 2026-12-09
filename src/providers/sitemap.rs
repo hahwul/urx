@@ -165,7 +165,6 @@ fn parse_sitemap_document(content: &str, is_text: bool) -> SitemapDocument {
                     .take(MAX_SITEMAP_URLS)
                     .collect()
             };
-            // Check if this is a sitemap index file
             if root.has_tag_name("sitemapindex") {
                 SitemapDocument::Index(locs("sitemap"))
             } else if root.has_tag_name("urlset") {
@@ -246,9 +245,7 @@ impl SitemapProvider {
         provider
     }
 
-    /// A client for requests that go to an archive rather than the target,
-    /// i.e. everything `--archived-discovery` does. See
-    /// [`HttpClientConfig::without_headers`].
+    /// Build a client for archive requests without sending the target's headers.
     fn build_archive_client(&self) -> Result<Client> {
         self.net.http.clone().without_headers().build_client()
     }
@@ -270,13 +267,10 @@ impl SitemapProvider {
         if depth > MAX_SITEMAP_DEPTH {
             return Ok(Vec::new());
         }
-        // ponytail: silent cap. The live walk doesn't thread the reporter, so a
-        // truncated tree reads as complete. Hand it to `Walk` to surface this,
-        // as the archived walk already does.
+        // The live walk stops at this cap without flagging the result as partial.
         if walk.visited.len() >= MAX_SITEMAP_DOCUMENTS {
             return Ok(Vec::new());
         }
-        // A sitemap URL we've already fetched in this walk is a cycle — skip it.
         if !walk.visited.insert(sitemap_url.to_string()) {
             return Ok(Vec::new());
         }
@@ -562,7 +556,6 @@ impl Provider for SitemapProvider {
         // reachability is judged over the whole set of probes.
         let mut walk = Walk::default();
 
-        // Try common sitemap locations
         let sitemap_urls = vec![
             format!("https://{}/sitemap.xml", domain),
             format!("https://{}/sitemap_index.xml", domain),

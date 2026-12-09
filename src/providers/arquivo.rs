@@ -155,7 +155,6 @@ impl Provider for ArquivoProvider {
             // until after the runner's grace window had closed and thrown
             // the buffer away.
             let Some(result) = session.get(&url).await else {
-                // Stopped mid-request: keep the pages already walked.
                 truncated = true;
                 break;
             };
@@ -168,9 +167,6 @@ impl Provider for ArquivoProvider {
                     if seen.is_empty() {
                         return Err(e);
                     }
-                    // We're returning a truncated result. Flag it so the
-                    // caller can mark the line partial and warn rather than
-                    // present an incomplete crawl as a clean success.
                     reporter.mark_partial();
                     break;
                 }
@@ -185,9 +181,6 @@ impl Provider for ArquivoProvider {
             seen.extend(parse_pywb_rows(&text));
 
             reporter.detail(format!("{} URLs…", seen.len()));
-            // The run asked us to stop (--max-time elapsed, or Ctrl-C).
-            // Hand back the pages already walked instead of losing them
-            // to the hard cancel after the runner's grace window.
             if reporter.stop_requested() {
                 truncated = true;
                 break;

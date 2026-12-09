@@ -195,7 +195,6 @@ mod tests {
             "https://example.com/page2".to_string(),
         ]);
 
-        // Store and retrieve
         cache.store_urls(&key, &entry).await?;
         let retrieved = cache.get_fresh(&key, 3600).await?;
 
@@ -223,10 +222,8 @@ mod tests {
             filters_hash: "test_hash".to_string(),
         };
 
-        // A key that was never stored is a miss.
         assert!(cache.get_fresh(&key, 3600).await?.is_none());
 
-        // An entry inside the TTL is returned as stored.
         let entry = CacheEntry::new(vec!["https://example.com/page1".to_string()]);
         cache.store_urls(&key, &entry).await?;
         let fresh = cache.get_fresh(&key, 3600).await?.unwrap();
@@ -256,25 +253,22 @@ mod tests {
             filters_hash: "test_hash".to_string(),
         };
 
-        // Store initial URLs
         let initial_entry = CacheEntry::new(vec![
             "https://example.com/page1".to_string(),
             "https://example.com/page2".to_string(),
         ]);
         cache.store_urls(&key, &initial_entry).await?;
 
-        // New scan with some overlapping URLs
         let new_urls: HashSet<String> = vec![
-            "https://example.com/page2".to_string(), // existing
-            "https://example.com/page3".to_string(), // new
-            "https://example.com/page4".to_string(), // new
+            "https://example.com/page2".to_string(),
+            "https://example.com/page3".to_string(),
+            "https://example.com/page4".to_string(),
         ]
         .into_iter()
         .collect();
 
         let incremental_urls = cache.update_baseline(&key, new_urls).await?;
 
-        // Should only return new URLs
         assert_eq!(incremental_urls.len(), 2);
         assert!(incremental_urls.contains("https://example.com/page3"));
         assert!(incremental_urls.contains("https://example.com/page4"));

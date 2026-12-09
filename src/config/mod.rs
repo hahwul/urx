@@ -413,12 +413,10 @@ impl Config {
         let config_dir = urx_config_dir()?;
         let config_path = config_dir.join("config.toml");
 
-        // Create directory if it doesn't exist
         if !config_dir.exists() && fs::create_dir_all(&config_dir).is_err() {
             return None;
         }
 
-        // Create empty config file if it doesn't exist
         if !config_path.exists() && fs::write(&config_path, "").is_err() {
             return None;
         }
@@ -429,17 +427,14 @@ impl Config {
     /// Load configuration based on command line arguments
     /// Priority: --config flag > default path > default values
     pub fn load(args: &Args) -> Result<Self> {
-        // Try to load from --config flag first
         if let Some(path) = &args.config {
             return Self::from_file(path);
         }
 
-        // Then try default location
         if let Some(default_path) = Self::default_path() {
             return Self::from_file(default_path);
         }
 
-        // Otherwise use default values
         Ok(Config::default())
     }
 
@@ -896,7 +891,6 @@ mod tests {
 
     #[test]
     fn test_config_from_file() {
-        // Create a temporary config file
         let config_content = r#"
             [output]
             output = "test-output.txt"
@@ -918,7 +912,6 @@ mod tests {
         // Load the config from the temp file
         let config = Config::from_file(temp_file.path()).unwrap();
 
-        // Verify the loaded config values
         assert_eq!(config.output.output, Some("test-output.txt".to_string()));
         assert_eq!(config.output.format, Some("json".to_string()));
         assert_eq!(config.output.merge_endpoint, Some(true));
@@ -959,7 +952,6 @@ mod tests {
 
     #[test]
     fn test_apply_to_args() {
-        // Create a config with some values
         let mut config = Config::default();
         config.output.output = Some("output.txt".to_string());
         config.output.format = Some("json".to_string());
@@ -975,7 +967,6 @@ mod tests {
         // Apply config to args
         config.apply_to_args(&mut args, &CliProvided::default());
 
-        // Verify args were updated correctly
         assert_eq!(args.output, Some(PathBuf::from("output.txt")));
         assert_eq!(args.format, Format::Json);
         assert_eq!(args.providers, vec!["cc"]);

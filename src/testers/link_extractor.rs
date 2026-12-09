@@ -230,7 +230,6 @@ impl LinkExtractor {
             if !Self::is_fetchable_href(raw) {
                 continue;
             }
-            // Resolve relative URLs to absolute URLs
             let Ok(absolute_url) = resolved_base.join(raw.trim()) else {
                 continue;
             };

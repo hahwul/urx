@@ -128,33 +128,28 @@ mod tests {
 
     #[test]
     fn test_parse_api_keys() {
-        // CLI keys only
         let cli_keys = vec!["key1".to_string(), "key2".to_string()];
         let result = parse_api_keys(cli_keys, "NONEXISTENT_ENV_VAR");
         assert_eq!(result, vec!["key1", "key2"]);
 
         let _env_lock = ENV.lock().unwrap();
 
-        // Environment keys only, with surrounding whitespace trimmed
         let _guard = EnvGuard::set(&[("TEST_API_KEYS", "env_key1,env_key2, env_key3 ")]);
         let result = parse_api_keys(vec![], "TEST_API_KEYS");
         assert_eq!(result, vec!["env_key1", "env_key2", "env_key3"]);
         drop(_guard);
 
-        // CLI + environment: CLI keys come first
         let _guard = EnvGuard::set(&[("TEST_API_KEYS", "env_key1,env_key2")]);
         let result = parse_api_keys(vec!["cli_key1".to_string()], "TEST_API_KEYS");
         assert_eq!(result, vec!["cli_key1", "env_key1", "env_key2"]);
         drop(_guard);
 
-        // Duplicates are removed, first occurrence wins
         let _guard = EnvGuard::set(&[("TEST_API_KEYS", "key1,key2")]);
         let cli_keys = vec!["key1".to_string(), "key3".to_string()];
         let result = parse_api_keys(cli_keys, "TEST_API_KEYS");
         assert_eq!(result, vec!["key1", "key3", "key2"]);
         drop(_guard);
 
-        // Empty entries are filtered out
         let _guard = EnvGuard::set(&[("TEST_API_KEYS", "key1,,key2, ,key3")]);
         let result = parse_api_keys(vec![], "TEST_API_KEYS");
         assert_eq!(result, vec!["key1", "key2", "key3"]);
@@ -203,12 +198,10 @@ mod tests {
         let _env_lock = ENV.lock().unwrap();
         let _guard = EnvGuard::set(&[("URX_VT_API_KEY", "env_vt_key")]);
 
-        // An explicit CLI key sorts ahead of the environment's.
         let args = Args::parse_from(["urx", "example.com", "--vt-api-key", "arg_vt_key"]);
         let keys = ApiKeys::resolve(&args);
         assert_eq!(keys.for_provider("vt"), ["arg_vt_key", "env_vt_key"]);
 
-        // Without one, the environment variable is the fallback.
         let args = Args::parse_from(["urx", "example.com"]);
         assert_eq!(ApiKeys::resolve(&args).for_provider("vt"), ["env_vt_key"]);
     }
@@ -269,7 +262,6 @@ mod tests {
         let mut args = Args::parse_from(["urx", "example.com", "--vt-api-key", "cli-vt"]);
         let direct = seed_api_keys_from_env(&mut args);
 
-        // The env var must not clobber a key the user named explicitly.
         assert_eq!(args.vt_api_key, vec!["cli-vt"]);
         assert_eq!(direct, ["vt"]);
     }

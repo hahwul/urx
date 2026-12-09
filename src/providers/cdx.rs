@@ -237,7 +237,6 @@ pub(crate) async fn walk_resume_key(
         }
 
         let Some(result) = session.get(&url).await else {
-            // Stopped mid-request: keep the pages already walked.
             truncated = true;
             break;
         };
@@ -250,9 +249,6 @@ pub(crate) async fn walk_resume_key(
                 if records.is_empty() {
                     return Err(e);
                 }
-                // We're returning a truncated result. Flag it so the caller can
-                // mark the line partial and warn rather than present an
-                // incomplete crawl as a clean success.
                 session.reporter.mark_partial();
                 break;
             }
@@ -339,7 +335,6 @@ pub(crate) async fn walk_block_pages(
             }
             1
         }
-        // Stopped before the first row arrived: nothing to keep.
         None => {
             session.reporter.mark_partial();
             return Ok(Vec::new());
@@ -362,7 +357,6 @@ pub(crate) async fn walk_block_pages(
     for page in 0..pages {
         let page_url = format!("{query_base}&page={page}");
         let Some(result) = session.get(&page_url).await else {
-            // Stopped mid-request: keep the pages already walked.
             session.reporter.mark_partial();
             break;
         };

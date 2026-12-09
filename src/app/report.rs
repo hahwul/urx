@@ -168,7 +168,6 @@ mod tests {
         assert!(p.ends_with('─'));
         assert!(!p.starts_with('╭') && !p.ends_with('╮'));
         assert_eq!(p.chars().count(), 58);
-        // Singular forms.
         let one = plain(&render_header(1, 1));
         assert!(one.contains("scanning 1 domain · 1 provider "));
     }
@@ -221,7 +220,6 @@ mod tests {
         assert!(wayback.contains("90.00s"), "{wayback}");
         assert!(wayback.ends_with("(aborted)"), "{wayback}");
 
-        // A provider that ran to completion carries no marker.
         let otx = table.lines().find(|l| l.contains("OTX")).unwrap();
         assert!(!otx.contains("aborted"), "{otx}");
     }

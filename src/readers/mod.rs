@@ -42,9 +42,7 @@ fn for_each_line_lossy<R: BufRead>(
         let mut bytes = &buf[..];
         if first_line {
             first_line = false;
-            // A UTF-8 BOM is invisible but glues itself to the first line, so
-            // "https://…" no longer starts with its scheme and every reader
-            // silently drops that URL. Editors on Windows add one routinely.
+            // Strip a UTF-8 BOM before passing the first line to a URL reader.
             if let Some(rest) = bytes.strip_prefix(BOM) {
                 bytes = rest;
             }
@@ -119,10 +117,7 @@ pub(crate) fn collect_capped<R: Read>(
     let mut collect_line = |line: &str| -> bool {
         if let Some(url) = extract(line) {
             if urls.len() >= max_urls {
-                // Stop collecting; the byte bound still drains the rest so we
-                // never parse beyond `max_bytes`. The flag is set only once a
-                // real URL is dropped — testing before extraction reported
-                // "truncated" for a trailing blank line.
+                // Mark truncation only after dropping an extracted URL.
                 url_capped = true;
                 false
             } else {
@@ -229,7 +224,6 @@ impl<R: Read> Read for StopOnDecodeError<R> {
         }
         match self.inner.read(buf) {
             Ok(n) => Ok(n),
-            // Interrupted is retryable and not a decode failure.
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Err(e),
             Err(e) => {
                 self.error = Some(e);
@@ -365,7 +359,6 @@ pub fn detect_file_format(file_path: &Path) -> FileFormat {
         return FileFormat::UrlTeam;
     }
 
-    // Default to text format for unknown files
     FileFormat::Text
 }
 
@@ -532,9 +525,7 @@ mod tests {
 
     #[test]
     fn test_for_each_line_lossy_strips_a_leading_utf8_bom() {
-        // Regression: a BOM glued itself to the first line, so
-        // "\u{feff}https://example.com/a" did not start with "http" and every
-        // reader dropped that URL without a word.
+        // A leading UTF-8 BOM must not hide the first URL.
         let data = b"\xef\xbb\xbfhttps://example.com/a\nhttps://example.com/b\n";
         let mut lines = Vec::new();
         for_each_line_lossy(&data[..], |line, _| lines.push(line.to_string())).unwrap();
@@ -555,9 +546,7 @@ mod tests {
 
     #[test]
     fn test_url_cap_flag_reflects_a_dropped_url_not_a_trailing_line() {
-        // Regression: the cap was tested before extraction, so a file holding
-        // exactly `max_urls` URLs followed by a blank or comment line reported
-        // "results truncated" while nothing had been dropped.
+        // A trailing blank or comment line does not count toward the URL cap.
         let data = b"https://example.com/a\nhttps://example.com/b\n\n# done\n";
         let (urls, url_capped, _, _, _) = collect_capped(&data[..], 2, MAX_FILE_BYTES, |line| {
             let t = line.trim();

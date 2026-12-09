@@ -60,24 +60,21 @@ impl UrlTransformer {
         let mut transformed_urls = urls;
         let mut stats = TransformStats::default();
 
-        // Normalize URLs if requested (should happen before merging)
+        // Normalize first so endpoint merging sees the canonical URL.
         if self.normalize_url {
             transformed_urls = self.normalize_urls(transformed_urls);
         }
 
-        // Merge endpoints if requested
         if self.merge_endpoint {
             transformed_urls = self.merge_endpoints(transformed_urls);
         }
 
-        // Collapse near-duplicates if requested
         if self.dedup_similar {
             let before = transformed_urls.len();
             transformed_urls = dedup_similar_urls(transformed_urls);
             stats.similar_collapsed = before.saturating_sub(transformed_urls.len());
         }
 
-        // Extract URL parts if any show_only option is enabled
         if self.show_only_host || self.show_only_path || self.show_only_param {
             transformed_urls = self.extract_url_parts(transformed_urls);
         }
@@ -93,13 +90,9 @@ impl UrlTransformer {
         (transformed_urls, stats)
     }
 
-    /// Transform a single URL the way [`UrlTransformer::transform`] would,
-    /// minus `merge_endpoint` (which is inherently cross-URL and so has no
-    /// single-URL equivalent). Returns `None` when the URL carries nothing for
-    /// the configured `show_only_*` view — e.g. `--show-only-param` on a URL
-    /// with no query.
-    ///
-    /// Used by streaming output, where each URL must be decided on arrival.
+    /// Apply the per-URL steps of [`Self::transform_with_stats`] for streaming.
+    /// Returns `None` when the selected view has no value, such as
+    /// `--show-only-param` on a URL without a query.
     pub fn transform_one(&self, url: &str) -> Option<String> {
         let normalized = if self.normalize_url {
             self.normalize_one(url)
@@ -119,7 +112,6 @@ impl UrlTransformer {
     fn normalize_one(&self, url_str: &str) -> String {
         match Url::parse(url_str) {
             Ok(mut url) => {
-                // Normalize the path - remove trailing slash if it's not just "/"
                 let path = url.path().to_string();
                 if path.len() > 1 {
                     if let Some(normalized_path) = path.strip_suffix('/') {
@@ -146,7 +138,6 @@ impl UrlTransformer {
 
                 url.to_string()
             }
-            // If URL can't be parsed, keep it as is
             Err(_) => url_str.to_string(),
         }
     }
@@ -154,7 +145,6 @@ impl UrlTransformer {
     fn normalize_urls(&self, urls: Vec<String>) -> Vec<String> {
         let mut normalized_urls: Vec<String> = urls.iter().map(|u| self.normalize_one(u)).collect();
 
-        // Remove duplicates that might have been created during normalization
         normalized_urls.sort();
         normalized_urls.dedup();
 
@@ -175,7 +165,6 @@ impl UrlTransformer {
 
                 path_groups.entry(key).or_default().push(url_str);
             } else {
-                // If URL can't be parsed, keep it as is
                 path_groups
                     .entry(url_str.clone())
                     .or_default()
@@ -183,15 +172,12 @@ impl UrlTransformer {
             }
         }
 
-        // Now create merged URLs
         let mut merged_urls = Vec::new();
 
         for (_, group_urls) in path_groups {
             if group_urls.len() == 1 {
-                // If only one URL with this path, use it as is
                 merged_urls.push(group_urls[0].clone());
             } else {
-                // Merge parameters from all URLs with the same path
                 if let Ok(base_url) = Url::parse(&group_urls[0]) {
                     let mut merged_url = base_url.clone();
                     let mut all_params: Vec<String> = Vec::new();
@@ -220,24 +206,20 @@ impl UrlTransformer {
                         }
                     }
 
-                    // Set merged parameters
                     if !all_params.is_empty() {
                         let query_string = all_params.join("&");
 
-                        // Clear existing query and set merged query
                         merged_url.set_query(None);
                         merged_url.set_query(Some(&query_string));
                     }
 
                     merged_urls.push(merged_url.to_string());
                 } else {
-                    // If URL can't be parsed, use the first one
                     merged_urls.push(group_urls[0].clone());
                 }
             }
         }
 
-        // Sort again for consistency
         merged_urls.sort();
         merged_urls
     }
@@ -268,7 +250,6 @@ impl UrlTransformer {
                     Some(url_str.to_string())
                 }
             }
-            // If URL can't be parsed, keep it as is
             Err(_) => Some(url_str.to_string()),
         }
     }
@@ -279,7 +260,6 @@ impl UrlTransformer {
             .filter_map(|u| self.extract_parts_one(u))
             .collect();
 
-        // Remove duplicates that might have been created during transformation
         extracted_parts.sort();
         extracted_parts.dedup();
 
@@ -1025,7 +1005,7 @@ mod tests {
         ];
 
         let transformed = transformer.transform_with_stats(urls).0;
-        assert_eq!(transformed.len(), 2); // Duplicates should be removed
+        assert_eq!(transformed.len(), 2);
         assert!(transformed.contains(&"example.com".to_string()));
         assert!(transformed.contains(&"other.com".to_string()));
     }
@@ -1044,7 +1024,7 @@ mod tests {
         ];
 
         let transformed = transformer.transform_with_stats(urls).0;
-        assert_eq!(transformed.len(), 2); // Duplicates should be removed
+        assert_eq!(transformed.len(), 2);
         assert!(transformed.contains(&"/path1".to_string()));
         assert!(transformed.contains(&"/path2".to_string()));
     }
@@ -1063,7 +1043,7 @@ mod tests {
         ];
 
         let transformed = transformer.transform_with_stats(urls).0;
-        assert_eq!(transformed.len(), 2); // Duplicates should be removed
+        assert_eq!(transformed.len(), 2);
         assert!(transformed.contains(&"param1=value1".to_string()));
         assert!(transformed.contains(&"param2=value2".to_string()));
     }
@@ -1082,7 +1062,7 @@ mod tests {
         ];
 
         let transformed = transformer.transform_with_stats(urls).0;
-        assert_eq!(transformed.len(), 2); // First two should be deduplicated
+        assert_eq!(transformed.len(), 2);
         assert!(transformed.contains(&"https://example.com/api?a=1&b=2".to_string()));
         assert!(transformed.contains(&"https://example.com/path?x=1&y=2&z=3".to_string()));
     }
@@ -1104,7 +1084,7 @@ mod tests {
 
         let transformed = transformer.transform_with_stats(urls).0;
         assert_eq!(transformed.len(), 3); // Should deduplicate trailing slash variants
-        assert!(transformed.contains(&"https://example.com/".to_string())); // Root keeps slash
+        assert!(transformed.contains(&"https://example.com/".to_string()));
         assert!(transformed.contains(&"https://example.com/api".to_string()));
         assert!(transformed.contains(&"https://example.com/path/subpath".to_string()));
         assert!(!transformed.contains(&"https://example.com/api/".to_string()));
@@ -1125,7 +1105,7 @@ mod tests {
         ];
 
         let transformed = transformer.transform_with_stats(urls).0;
-        assert_eq!(transformed.len(), 1); // All should be normalized to the same URL
+        assert_eq!(transformed.len(), 1);
         assert!(transformed.contains(&"https://example.com/api?a=1&b=2&c=3".to_string()));
     }
 
@@ -1197,7 +1177,7 @@ mod tests {
         ];
 
         let transformed = transformer.transform_with_stats(urls).0;
-        assert_eq!(transformed.len(), 2); // Valid URLs normalized, invalid kept as-is
+        assert_eq!(transformed.len(), 2);
         assert!(transformed.contains(&"https://example.com/api?a=1&b=2".to_string()));
         assert!(transformed.contains(&"not-a-valid-url".to_string()));
     }
