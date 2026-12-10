@@ -407,26 +407,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_fetch_urls_with_nonexistent_domain() {
-        let provider = OTXProvider::new();
-        let domain = "test-domain-that-does-not-exist-xyz.example";
+    async fn test_unknown_domain_returns_http_error_without_retries() {
+        let mut server = mockito::Server::new_async().await;
+        let domain = "unknown.example";
+        let path =
+            format!("/api/v1/indicators/domain/{domain}/url_list?limit={OTX_RESULTS_LIMIT}&page=1");
+        let not_found = server.mock("GET", path.as_str()).with_status(404).create();
 
-        let result = provider.fetch_urls(domain).await;
-        assert!(
-            result.is_err(),
-            "Expected an error when fetching from non-existent domain"
-        );
+        let mut provider = OTXProvider::new();
+        provider.base_url = server.url();
+        let err = provider.fetch_urls(domain).await.unwrap_err();
 
-        // Error message should contain domain or connection-related error
-        let err = result.unwrap_err().to_string();
-        assert!(
-            err.contains("Failed to fetch OTX data")
-                || err.contains("timed out")
-                || err.contains("HTTP error")
-                || err.contains("connection")
-                || err.contains("network"),
-            "Unexpected error: {err}"
-        );
+        assert!(format!("{err:#}").contains("HTTP error: 404"), "{err:#}");
+        not_found.assert();
     }
 
     #[tokio::test]
