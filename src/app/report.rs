@@ -4,6 +4,7 @@
 //! run header and the stats table go to stderr (or to the transient progress
 //! region) so they never contaminate that stream.
 
+use anyhow::Context;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -132,9 +133,8 @@ pub fn write_per_domain_output(
     format: output::Format,
     silent: bool,
 ) -> anyhow::Result<()> {
-    if !dir.exists() {
-        std::fs::create_dir_all(dir)?;
-    }
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("Failed to create output directory: {}", dir.display()))?;
 
     let mut grouped: BTreeMap<String, Vec<UrlData>> = BTreeMap::new();
     for entry in urls {
@@ -158,6 +158,17 @@ mod tests {
     use super::*;
     use crate::test_support::plain;
     use std::time::Duration;
+
+    #[test]
+    fn empty_output_still_rejects_a_file_as_the_output_directory() -> anyhow::Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        let error = write_per_domain_output(&[], file.path(), output::Format::Plain, true)
+            .expect_err("the output directory is a regular file");
+        assert!(error
+            .to_string()
+            .contains("Failed to create output directory"));
+        Ok(())
+    }
 
     #[test]
     fn test_render_header_line() {

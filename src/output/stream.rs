@@ -138,6 +138,10 @@ impl StreamSink {
         }
 
         let mut w = self.lock_writer();
+        // An emitter can have closed the destination while we waited for it.
+        if self.closed.load(Ordering::Relaxed) {
+            return Ok(0);
+        }
         let written = (|| -> std::io::Result<bool> {
             for entry in &batch {
                 let formatted = self.format.format(entry, false);
@@ -147,7 +151,6 @@ impl StreamSink {
             Ok(true)
         })()
         .or_else(broken_pipe_is_ok);
-        drop(w);
 
         match written.context("Failed to write streamed output") {
             Ok(true) => {}

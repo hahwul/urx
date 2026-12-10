@@ -1,6 +1,36 @@
 use std::process::Command;
 
 #[test]
+fn verbose_diagnostics_do_not_break_result_formats() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let urls = dir.path().join("urls.txt");
+    let config = dir.path().join("config.toml");
+    std::fs::write(&urls, "https://example.com/a\n")?;
+    std::fs::write(&config, "")?;
+
+    for (format, expected) in [
+        ("plain", "https://example.com/a\n"),
+        ("json", "[{\"url\":\"https://example.com/a\"}\n]\n"),
+        ("jsonl", "{\"url\":\"https://example.com/a\"}\n"),
+        ("csv", "url\nhttps://example.com/a\n"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_urx"))
+            .arg("--config")
+            .arg(&config)
+            .args(["--verbose", "--format", format, "--files"])
+            .arg(&urls)
+            .env("HOME", dir.path())
+            .env("APPDATA", dir.path())
+            .output()?;
+        let stderr = String::from_utf8(output.stderr)?;
+        assert!(output.status.success(), "{format}: {stderr}");
+        assert_eq!(String::from_utf8(output.stdout)?, expected, "{format}");
+        assert!(stderr.contains("Read 1 URLs from file"), "{stderr}");
+    }
+    Ok(())
+}
+
+#[test]
 fn cli_rejects_unknown_output_formats_as_usage_errors() {
     let home = tempfile::tempdir().expect("temporary home should be created");
     let output = Command::new(env!("CARGO_BIN_EXE_urx"))

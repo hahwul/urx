@@ -14,13 +14,10 @@ pub fn stderr_line(msg: &str) {
     let _ = writeln!(io::stderr(), "{msg}");
 }
 
-/// Prints messages only when verbose mode is enabled
-///
-/// This helper function is used throughout the application to conditionally
-/// print information messages based on the command-line arguments.
+/// Print verbose diagnostics without interrupting the result stream on stdout.
 pub fn verbose_print(args: &Args, message: impl AsRef<str>) {
     if args.verbose && !args.silent {
-        stdout_line(message.as_ref());
+        stderr_line(message.as_ref());
     }
 }
 
