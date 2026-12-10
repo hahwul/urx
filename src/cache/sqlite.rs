@@ -1,8 +1,10 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
-use std::path::Path;
+use rusqlite::{
+    params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
+};
+use std::path::{Path, PathBuf};
 use tokio::task;
 
 use super::admin::{domain_matches, is_expired, CacheAdmin, EntryMeta};
@@ -10,7 +12,8 @@ use super::types::{CacheBackend, CacheEntry, CacheKey};
 
 /// SQLite-based cache implementation
 pub struct SqliteCache {
-    db_path: std::path::PathBuf,
+    db_path: PathBuf,
+    open_flags: OpenFlags,
 }
 
 impl SqliteCache {
@@ -24,9 +27,20 @@ impl SqliteCache {
                 .context("Failed to create cache directory")?;
         }
 
-        let cache = Self { db_path };
+        let cache = Self {
+            db_path,
+            open_flags: OpenFlags::default(),
+        };
         cache.initialize_db().await?;
         Ok(cache)
+    }
+
+    /// Inspect existing data without creating a database or migrating it.
+    pub fn for_inspection(db_path: PathBuf) -> Self {
+        Self {
+            db_path,
+            open_flags: OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        }
     }
 
     /// Initialize the database schema
@@ -97,8 +111,10 @@ impl SqliteCache {
         R: Send + 'static,
     {
         let db_path = self.db_path.clone();
+        let flags = self.open_flags;
         task::spawn_blocking(move || {
-            let conn = Connection::open(&db_path).context("Failed to open SQLite database")?;
+            let conn = Connection::open_with_flags(&db_path, flags)
+                .context("Failed to open SQLite database")?;
             conn.busy_timeout(std::time::Duration::from_secs(5))?;
             f(&conn)
         })
@@ -238,6 +254,14 @@ impl CacheAdmin for SqliteCache {
 
     async fn entries(&self) -> Result<Vec<EntryMeta>> {
         self.with_connection(move |conn| {
+            // An empty SQLite file has no cache table until the first write.
+            if !conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'url_cache')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Ok(Vec::new());
+            }
             let mut stmt = conn.prepare("SELECT domain, urls, timestamp FROM url_cache")?;
             let rows = stmt.query_map([], |row| {
                 Ok((

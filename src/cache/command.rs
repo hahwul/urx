@@ -84,7 +84,8 @@ fn render_report<T: Serialize>(
 
 /// Run one `urx cache` subcommand and print its report to stdout.
 pub async fn run(args: &Args, action: &CacheAction) -> Result<()> {
-    let admin = super::open_admin(args).await?;
+    let inspect_only = matches!(action, CacheAction::Stats | CacheAction::List { .. });
+    let admin = super::open_admin(args, inspect_only).await?;
     let format = args.format;
     let ttl = args.cache_ttl;
 
