@@ -550,28 +550,45 @@ mod tests {
         Ok(())
     }
 
+    struct InterruptOnce {
+        data: std::io::Cursor<&'static [u8]>,
+        at: Option<u64>,
+    }
+
+    impl Read for InterruptOnce {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.at == Some(self.data.position()) {
+                self.at = None;
+                return Err(ErrorKind::Interrupted.into());
+            }
+            self.data.read(buf)
+        }
+    }
+
     #[test]
     fn byte_cap_probe_retries_an_interrupted_read() -> Result<()> {
-        use std::io::{self, Cursor};
-
-        struct InterruptOnce(Cursor<&'static [u8]>, bool);
-
-        impl Read for InterruptOnce {
-            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-                if self.0.position() == 3 && !self.1 {
-                    self.1 = true;
-                    return Err(ErrorKind::Interrupted.into());
-                }
-                self.0.read(buf)
-            }
-        }
-
+        let source = InterruptOnce {
+            data: std::io::Cursor::new(b"one"),
+            at: Some(3),
+        };
         let (urls, _, byte_capped, _, _) =
-            collect_capped(InterruptOnce(Cursor::new(b"one"), false), 1, 3, |line| {
-                Some(line.to_string())
-            })?;
+            collect_capped(source, 1, 3, |line| Some(line.to_string()))?;
         assert_eq!(urls, ["one"]);
         assert!(!byte_capped);
+        Ok(())
+    }
+
+    #[test]
+    fn skipping_an_overlong_line_retries_an_interrupted_read() -> Result<()> {
+        let mut reader = std::io::BufReader::new(InterruptOnce {
+            data: std::io::Cursor::new(b"ignored tail\nnext\n"),
+            at: Some(0),
+        });
+        skip_to_newline(&mut reader)?;
+
+        let mut next = String::new();
+        reader.read_line(&mut next)?;
+        assert_eq!(next, "next\n");
         Ok(())
     }
 

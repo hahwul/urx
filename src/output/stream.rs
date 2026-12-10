@@ -483,6 +483,38 @@ mod tests {
     }
 
     #[test]
+    fn an_emitter_waiting_for_the_writer_stops_when_the_sink_closes() {
+        use std::time::{Duration, Instant};
+
+        let buf = SharedBuf::default();
+        let sink = sink_with(Format::Plain, buf.clone());
+        let url = "https://example.com/waiting";
+
+        std::thread::scope(|scope| {
+            let writer = sink.lock_writer();
+            let emitter = scope.spawn(|| sink.emit(&records(&[url])));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            // Once deduplication has seen this URL, the emitter has passed
+            // the first closed check but still cannot acquire the writer.
+            let queued = loop {
+                if sink.lock_seen().contains(url) {
+                    break true;
+                }
+                if Instant::now() >= deadline {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            sink.closed.store(true, Ordering::Relaxed);
+            drop(writer);
+
+            assert!(queued, "emitter did not reach the writer lock");
+            assert_eq!(emitter.join().unwrap().unwrap(), 0);
+        });
+        assert!(buf.contents().is_empty());
+    }
+
+    #[test]
     fn test_a_pipe_that_closes_at_flush_time_also_stops_the_stream() {
         // The sink flushes after every batch (that is what makes streaming
         // useful downstream), so on a buffered destination the closed pipe
