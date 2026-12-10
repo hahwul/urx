@@ -204,13 +204,6 @@ impl CacheBackend for RedisCache {
         let redis_key = self.redis_key(key);
         let json_str = serde_json::to_string(entry).context("Failed to serialize cache entry")?;
 
-        redis::cmd("SET")
-            .arg(&redis_key)
-            .arg(&json_str)
-            .query_async::<()>(&mut conn)
-            .await
-            .context("Failed to set value in Redis")?;
-
         let meta_key = self.redis_meta_key(key);
         let meta_data = serde_json::json!({
             "domain": key.domain,
@@ -219,12 +212,14 @@ impl CacheBackend for RedisCache {
             "baseline": entry.baseline
         });
 
-        redis::cmd("SET")
+        redis::cmd("MSET")
+            .arg(&redis_key)
+            .arg(&json_str)
             .arg(&meta_key)
             .arg(meta_data.to_string())
             .query_async::<()>(&mut conn)
             .await
-            .context("Failed to set metadata in Redis")?;
+            .context("Failed to store the cache entry and its metadata in Redis")?;
 
         Ok(())
     }

@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use std::path::Path;
 use tokio::task;
 
@@ -32,7 +32,10 @@ impl SqliteCache {
     /// Initialize the database schema
     async fn initialize_db(&self) -> Result<()> {
         self.with_connection(|conn| {
-            conn.execute(
+            // Hold the write lock across the schema check and migration so
+            // two processes cannot both decide to add the same column.
+            let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+            tx.execute(
                 r#"
                 CREATE TABLE IF NOT EXISTS url_cache (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -42,46 +45,47 @@ impl SqliteCache {
                     filters_hash TEXT NOT NULL,
                     urls TEXT NOT NULL,
                     timestamp TEXT NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    baseline INTEGER NOT NULL DEFAULT 0
                 )
                 "#,
                 [],
             )
             .context("Failed to create cache table")?;
 
-            conn.execute(
+            tx.execute(
                 "CREATE INDEX IF NOT EXISTS idx_cache_key ON url_cache(cache_key)",
                 [],
             )
             .context("Failed to create cache key index")?;
 
-            conn.execute(
+            tx.execute(
                 "CREATE INDEX IF NOT EXISTS idx_domain ON url_cache(domain)",
                 [],
             )
             .context("Failed to create domain index")?;
 
-            conn.execute(
+            tx.execute(
                 "CREATE INDEX IF NOT EXISTS idx_timestamp ON url_cache(timestamp)",
                 [],
             )
             .context("Failed to create timestamp index")?;
 
             // Added after the table shipped, so older databases gain it here.
-            let has_baseline: bool = conn.query_row(
+            let has_baseline: bool = tx.query_row(
                 "SELECT COUNT(*) > 0 FROM pragma_table_info('url_cache') WHERE name = 'baseline'",
                 [],
                 |row| row.get(0),
             )?;
             if !has_baseline {
-                conn.execute(
+                tx.execute(
                     "ALTER TABLE url_cache ADD COLUMN baseline INTEGER NOT NULL DEFAULT 0",
                     [],
                 )
                 .context("Failed to add baseline column")?;
             }
 
-            Ok(())
+            tx.commit().context("Failed to commit the cache schema")
         })
         .await
     }
@@ -354,6 +358,47 @@ mod tests {
     use super::*;
     use crate::cache::types::CacheFilters;
     use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn concurrent_openers_can_read_a_migrated_legacy_cache() -> Result<()> {
+        let dir = tempdir()?;
+        let db_path = dir.path().join("legacy.db");
+        let key = CacheKey::new("legacy.test", &[], &CacheFilters::default());
+        {
+            let conn = Connection::open(&db_path)?;
+            conn.execute_batch(
+                "CREATE TABLE url_cache (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    cache_key TEXT UNIQUE NOT NULL,
+                    domain TEXT NOT NULL,
+                    providers TEXT NOT NULL,
+                    filters_hash TEXT NOT NULL,
+                    urls TEXT NOT NULL,
+                    timestamp TEXT NOT NULL,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                );",
+            )?;
+            conn.execute(
+                "INSERT INTO url_cache (cache_key, domain, providers, filters_hash, urls, timestamp)
+                 VALUES (?1, ?2, '[]', ?3, ?4, ?5)",
+                params![
+                    key.to_string(),
+                    key.domain,
+                    key.filters_hash,
+                    r#"["https://legacy.test/a"]"#,
+                    Utc::now().to_rfc3339()
+                ],
+            )?;
+        }
+
+        let (first, second) = tokio::join!(SqliteCache::new(&db_path), SqliteCache::new(&db_path));
+        for cache in [first?, second?] {
+            let entry = cache.get(&key).await?.expect("legacy entry should survive");
+            assert_eq!(entry.urls, ["https://legacy.test/a"]);
+            assert!(!entry.baseline);
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn test_sqlite_cache_basic_operations() -> Result<()> {
