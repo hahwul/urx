@@ -84,3 +84,46 @@ fn invalid_output_format_in_config_still_warns() {
         "invalid configured formats should still warn: {stderr}"
     );
 }
+
+#[test]
+fn per_host_output_does_not_overwrite_the_aggregate() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let urls = dir.path().join("urls.txt");
+    let config = dir.path().join("config.toml");
+    let out = dir.path().join("out");
+    let host_file = out.join("example.com.txt");
+    let input = "https://example.com/a\nhttps://other.test/b\n";
+    std::fs::write(&urls, input)?;
+    std::fs::write(&config, "")?;
+    std::fs::create_dir(&out)?;
+    let hardlink = dir.path().join("aggregate.txt");
+    std::fs::write(&host_file, "previous output")?;
+    std::fs::hard_link(&host_file, &hardlink)?;
+
+    for aggregate in [&host_file, &hardlink] {
+        let output = Command::new(env!("CARGO_BIN_EXE_urx"))
+            .arg("--config")
+            .arg(&config)
+            .arg("--files")
+            .arg(&urls)
+            .arg("--output")
+            .arg(aggregate)
+            .arg("--output-dir")
+            .arg(&out)
+            .env("HOME", dir.path())
+            .env("APPDATA", dir.path())
+            .output()?;
+
+        let stderr = String::from_utf8(output.stderr)?;
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("would overwrite --output"), "{stderr}");
+        assert!(stderr.contains("example.com.txt"), "{stderr}");
+        assert_eq!(std::fs::read_to_string(aggregate)?, input);
+        assert_eq!(
+            std::fs::read_to_string(out.join("other.test.txt"))?,
+            "https://other.test/b\n"
+        );
+        std::fs::remove_file(out.join("other.test.txt"))?;
+    }
+    Ok(())
+}

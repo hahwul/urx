@@ -317,7 +317,13 @@ fn write_output(args: &Args, final_urls: &[output::UrlData]) -> Result<()> {
     }
 
     if let Some(dir) = &args.output_dir {
-        match write_per_domain_output(final_urls, dir, args.format, args.silent) {
+        match write_per_domain_output(
+            final_urls,
+            dir,
+            args.output.as_deref(),
+            args.format,
+            args.silent,
+        ) {
             Ok(()) => verbose_print(
                 args,
                 format!("Per-domain results written under: {}", dir.display()),

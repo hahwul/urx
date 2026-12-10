@@ -2,6 +2,7 @@ use crate::utils::stderr_line;
 use anyhow::{Context, Result};
 use std::fs::File;
 use std::io::{BufRead, ErrorKind, Read};
+use std::ops::ControlFlow;
 use std::path::Path;
 
 mod text_reader;
@@ -20,10 +21,10 @@ const BOM: &[u8] = b"\xef\xbb\xbf";
 /// (common inside WARC response bodies) doesn't abort the whole read the way
 /// `BufRead::lines()` does on invalid UTF-8. The boolean says whether the line
 /// ended with a newline. Overlong lines are skipped whole instead of exposing
-/// a truncated prefix to URL extraction.
+/// a truncated prefix to URL extraction. Returning `Break` stops reading.
 fn for_each_line_lossy<R: BufRead>(
     mut reader: R,
-    mut f: impl FnMut(&str, bool),
+    mut f: impl FnMut(&str, bool) -> ControlFlow<()>,
 ) -> std::io::Result<bool> {
     let mut buf = Vec::with_capacity(8 * 1024);
     let mut first_line = true;
@@ -55,7 +56,9 @@ fn for_each_line_lossy<R: BufRead>(
             }
         }
         let line = String::from_utf8_lossy(bytes);
-        f(line.trim_end_matches(['\n', '\r']), terminated);
+        if f(line.trim_end_matches(['\n', '\r']), terminated).is_break() {
+            break;
+        }
     }
     Ok(line_capped)
 }
@@ -116,41 +119,45 @@ pub(crate) fn collect_capped<R: Read>(
     mut extract: impl FnMut(&str) -> Option<String>,
 ) -> std::io::Result<(Vec<String>, bool, bool, bool, bool)> {
     let mut urls = Vec::new();
-    let mut url_capped = false;
-
-    let mut collect_line = |line: &str| -> bool {
-        if let Some(url) = extract(line) {
-            if urls.len() >= max_urls {
-                // Mark truncation only after dropping an extracted URL.
-                url_capped = true;
-                false
-            } else {
-                urls.push(url);
-                true
-            }
-        } else {
-            false
+    let mut collect_line = |line: &str| -> ControlFlow<(), bool> {
+        let Some(url) = extract(line) else {
+            return ControlFlow::Continue(false);
+        };
+        if urls.len() >= max_urls {
+            // Mark truncation only after dropping an extracted URL.
+            return ControlFlow::Break(());
         }
+        urls.push(url);
+        ControlFlow::Continue(true)
     };
 
-    let (reached_byte_limit, final_fragment, line_capped) = {
+    let (reached_byte_limit, final_fragment, line_capped, mut url_capped) = {
         let mut limited = src.by_ref().take(max_bytes);
         let mut final_fragment = None;
+        let mut url_capped = false;
         let line_capped =
             for_each_line_lossy(std::io::BufReader::new(&mut limited), |line, terminated| {
                 if terminated {
-                    let _ = collect_line(line);
+                    let outcome = collect_line(line);
+                    url_capped = outcome.is_break();
+                    outcome.map_continue(|_| ())
                 } else {
                     // The last fragment may be a real final line without a newline,
                     // or merely the part of a line cut off at the byte cap. Decide
                     // after probing the source once beyond the cap.
                     final_fragment = Some(line.to_string());
+                    ControlFlow::Continue(())
                 }
             })?;
-        (limited.limit() == 0, final_fragment, line_capped)
+        (
+            limited.limit() == 0,
+            final_fragment,
+            line_capped,
+            url_capped,
+        )
     };
 
-    let byte_capped = if reached_byte_limit {
+    let byte_capped = if reached_byte_limit && !url_capped {
         let mut probe = [0u8; 1];
         loop {
             match src.read(&mut probe) {
@@ -164,7 +171,10 @@ pub(crate) fn collect_capped<R: Read>(
     let mut final_fragment_url = false;
     if !byte_capped {
         if let Some(line) = final_fragment {
-            final_fragment_url = collect_line(&line);
+            match collect_line(&line) {
+                ControlFlow::Continue(accepted) => final_fragment_url = accepted,
+                ControlFlow::Break(()) => url_capped = true,
+            }
         }
     }
 
@@ -513,7 +523,11 @@ mod tests {
         // the read; subsequent valid lines still come through.
         let data = b"https://example.com/a\n\xff\xfe\x00binary\nhttps://example.com/b\n";
         let mut lines = Vec::new();
-        for_each_line_lossy(&data[..], |line, _| lines.push(line.to_string())).unwrap();
+        for_each_line_lossy(&data[..], |line, _| {
+            lines.push(line.to_string());
+            ControlFlow::Continue(())
+        })
+        .unwrap();
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0], "https://example.com/a");
         assert_eq!(lines[2], "https://example.com/b");
@@ -527,8 +541,11 @@ mod tests {
         data.push(b'\n');
         data.extend_from_slice(b"https://example.com/after\n");
         let mut lines = Vec::new();
-        let line_capped =
-            for_each_line_lossy(&data[..], |line, _| lines.push(line.to_string())).unwrap();
+        let line_capped = for_each_line_lossy(&data[..], |line, _| {
+            lines.push(line.to_string());
+            ControlFlow::Continue(())
+        })
+        .unwrap();
         assert_eq!(lines, vec!["https://example.com/after"]);
         assert!(
             line_capped,
@@ -540,12 +557,18 @@ mod tests {
     fn line_at_the_cap_is_kept_and_overlong_line_does_not_consume_next() -> Result<()> {
         let mut input = vec![b'x'; MAX_LINE_BYTES];
         let mut lengths = Vec::new();
-        assert!(!for_each_line_lossy(&input[..], |line, _| lengths.push(line.len()))?);
+        assert!(!for_each_line_lossy(&input[..], |line, _| {
+            lengths.push(line.len());
+            ControlFlow::Continue(())
+        })?);
         assert_eq!(lengths, [MAX_LINE_BYTES]);
 
         input.extend_from_slice(b"\nnext\n");
         let mut lines = Vec::new();
-        assert!(for_each_line_lossy(&input[..], |line, _| lines.push(line.to_string()))?);
+        assert!(for_each_line_lossy(&input[..], |line, _| {
+            lines.push(line.to_string());
+            ControlFlow::Continue(())
+        })?);
         assert_eq!(lines, ["next"]);
         Ok(())
     }
@@ -597,7 +620,11 @@ mod tests {
         // A leading UTF-8 BOM must not hide the first URL.
         let data = b"\xef\xbb\xbfhttps://example.com/a\nhttps://example.com/b\n";
         let mut lines = Vec::new();
-        for_each_line_lossy(&data[..], |line, _| lines.push(line.to_string())).unwrap();
+        for_each_line_lossy(&data[..], |line, _| {
+            lines.push(line.to_string());
+            ControlFlow::Continue(())
+        })
+        .unwrap();
         assert_eq!(
             lines,
             vec!["https://example.com/a", "https://example.com/b"]
@@ -609,7 +636,11 @@ mod tests {
         // A BOM-looking sequence later in the file is data, not a marker.
         let data = "a\n\u{feff}b\n".as_bytes();
         let mut lines = Vec::new();
-        for_each_line_lossy(data, |line, _| lines.push(line.to_string())).unwrap();
+        for_each_line_lossy(data, |line, _| {
+            lines.push(line.to_string());
+            ControlFlow::Continue(())
+        })
+        .unwrap();
         assert_eq!(lines, vec!["a", "\u{feff}b"]);
     }
 
@@ -634,6 +665,38 @@ mod tests {
         .unwrap();
         assert_eq!(urls.len(), 2);
         assert!(url_capped);
+    }
+
+    #[test]
+    fn url_cap_stops_reading_after_the_first_dropped_record() -> std::io::Result<()> {
+        let data = &b"https://example.com/kept\nhttps://example.com/dropped\n"[..];
+        let remainder = &b"https://example.com/unread\n"[..];
+
+        for byte_limit in [data.len() as u64, u64::MAX] {
+            let mut tail = remainder;
+            let (urls, url_capped, byte_capped, _, _) =
+                collect_capped(data.chain(&mut tail), 1, byte_limit, |line| {
+                    Some(line.to_string())
+                })?;
+            assert_eq!(urls, ["https://example.com/kept"]);
+            assert!(url_capped);
+            assert!(!byte_capped);
+            assert_eq!(
+                tail, remainder,
+                "reading should stop before the next record"
+            );
+        }
+
+        let unterminated = &data[..data.len() - 1];
+        let (urls, url_capped, byte_capped, last_fragment, _) =
+            collect_capped(unterminated, 1, unterminated.len() as u64, |line| {
+                Some(line.to_string())
+            })?;
+        assert_eq!(urls, ["https://example.com/kept"]);
+        assert!(url_capped);
+        assert!(!byte_capped);
+        assert!(!last_fragment);
+        Ok(())
     }
 
     #[test]
@@ -727,7 +790,11 @@ mod tests {
     fn test_for_each_line_lossy_no_trailing_newline() {
         let data = b"https://example.com/a\nhttps://example.com/b";
         let mut lines = Vec::new();
-        for_each_line_lossy(&data[..], |line, _| lines.push(line.to_string())).unwrap();
+        for_each_line_lossy(&data[..], |line, _| {
+            lines.push(line.to_string());
+            ControlFlow::Continue(())
+        })
+        .unwrap();
         assert_eq!(
             lines,
             vec!["https://example.com/a", "https://example.com/b"]

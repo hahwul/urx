@@ -871,7 +871,32 @@ fn fill_untyped<T: Clone>(provided: &CliProvided, id: &str, slot: &mut T, config
 fn read_toml<T: serde::de::DeserializeOwned>(path: &Path, what: &str) -> Result<T> {
     let content = fs::read_to_string(path)
         .with_context(|| format!("Failed to read {what}: {}", path.display()))?;
-    toml::from_str(&content).with_context(|| format!("Failed to parse {what}: {}", path.display()))
+    // The parser's error can quote both the source line and the value.
+    toml::from_str(&content).map_err(|error| {
+        let location = error
+            .span()
+            .and_then(|span| content.get(..span.start))
+            .map(|prefix| {
+                let line = prefix.bytes().filter(|&byte| byte == b'\n').count() + 1;
+                let last_line = prefix.rsplit('\n').next().unwrap_or_default();
+                let column = last_line.chars().count() + 1;
+                format!(" (line {line}, column {column})")
+            })
+            .unwrap_or_default();
+        let reason = [
+            "unknown field",
+            "invalid type",
+            "missing field",
+            "duplicate field",
+        ]
+        .into_iter()
+        .find(|reason| error.message().starts_with(reason))
+        .unwrap_or("invalid TOML");
+        anyhow::anyhow!(
+            "Failed to parse {what}: {}{location}: {reason}",
+            path.display()
+        )
+    })
 }
 
 /// urx's config directory: `$HOME/.config/urx` (`$XDG_CONFIG_HOME` is not
@@ -892,6 +917,34 @@ mod tests {
     use clap::Parser;
     use std::io::Write;
     use tempfile::NamedTempFile;
+
+    #[test]
+    fn parse_errors_locate_invalid_config_without_showing_its_values() {
+        const SECRET: &str = "fixture-only-credential";
+        let cases = [
+            (
+                format!("[provider]\nvt_api_key = \"{SECRET}\" trailing\n"),
+                "config file",
+            ),
+            (
+                format!("# credentials\nvt_api_key = [\"{SECRET}\"]\n"),
+                "provider-config file",
+            ),
+        ];
+
+        for (input, kind) in cases {
+            let file = create_temp_config_file(&input);
+            let error = if kind == "config file" {
+                Config::from_file(file.path()).unwrap_err()
+            } else {
+                ProviderKeysConfig::from_file(file.path()).unwrap_err()
+            };
+            let message = format!("{error:?}");
+            assert!(message.contains(kind), "{message}");
+            assert!(message.contains("line 2, column"), "{message}");
+            assert!(!message.contains(SECRET), "{message}");
+        }
+    }
 
     fn create_temp_config_file(content: &str) -> NamedTempFile {
         let mut file = NamedTempFile::new().unwrap();
@@ -1601,7 +1654,8 @@ mod tests {
         // A typo'd key would leave a selected preset filtering nothing.
         let typo = create_temp_config_file("[presets.legacy]\nextension = [\"php\"]\n");
         let err = format!("{:#}", Config::from_file(typo.path()).unwrap_err());
-        assert!(err.contains("extension"), "{err}");
+        assert!(err.contains("unknown field"), "{err}");
+        assert!(err.contains("line 2, column 1"), "{err}");
 
         // A bad expression is blamed on the preset, not on a flag nobody typed.
         let regex = create_temp_config_file("[presets.bad]\nmatch_regex = [\"(unclosed\"]\n");
