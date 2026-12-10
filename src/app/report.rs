@@ -124,12 +124,22 @@ pub fn output_dir_extension(format: output::Format) -> &'static str {
     }
 }
 
+fn output_file_identity(path: &Path) -> Option<same_file::Handle> {
+    if !path.is_file() {
+        return None;
+    }
+    // Use the same access as output so write-only files can be compared too.
+    let file = std::fs::OpenOptions::new().write(true).open(path).ok()?;
+    same_file::Handle::from_file(file).ok()
+}
+
 /// Group URLs by their host and write one file per domain into `dir`.
 /// URLs that fail to parse a host (rare after filtering) land in
 /// `_unknown.<ext>` so nothing is silently dropped.
 pub fn write_per_domain_output(
     urls: &[UrlData],
     dir: &Path,
+    aggregate_path: Option<&Path>,
     format: output::Format,
     silent: bool,
 ) -> anyhow::Result<()> {
@@ -146,10 +156,28 @@ pub fn write_per_domain_output(
     }
 
     let ext = output_dir_extension(format);
+    let aggregate = aggregate_path.and_then(|path| std::fs::canonicalize(path).ok());
+    let aggregate_file = aggregate.as_deref().and_then(output_file_identity);
 
+    let mut errors = Vec::new();
     for (host, entries) in &grouped {
-        format.output(entries, Some(dir.join(format!("{host}.{ext}"))), silent)?;
+        let path = dir.join(format!("{host}.{ext}"));
+        let same_output = aggregate.as_ref().is_some_and(|aggregate| {
+            std::fs::canonicalize(&path).is_ok_and(|resolved| {
+                &resolved == aggregate
+                    || aggregate_file.as_ref().is_some_and(|handle| {
+                        output_file_identity(&resolved).as_ref() == Some(handle)
+                    })
+            })
+        });
+        if same_output {
+            errors.push(format!("{} would overwrite --output", path.display()));
+        } else if let Err(error) = format.output(entries, Some(path.clone()), silent) {
+            errors.push(format!("{}: {error:#}", path.display()));
+        }
     }
+
+    anyhow::ensure!(errors.is_empty(), "{}", errors.join("\n"));
     Ok(())
 }
 
@@ -162,7 +190,7 @@ mod tests {
     #[test]
     fn empty_output_still_rejects_a_file_as_the_output_directory() -> anyhow::Result<()> {
         let file = tempfile::NamedTempFile::new()?;
-        let error = write_per_domain_output(&[], file.path(), output::Format::Plain, true)
+        let error = write_per_domain_output(&[], file.path(), None, output::Format::Plain, true)
             .expect_err("the output directory is a regular file");
         assert!(error
             .to_string()
@@ -255,7 +283,7 @@ mod tests {
             UrlData::new("not-a-url".to_string()),
         ];
 
-        write_per_domain_output(&urls, dir.path(), output::Format::Plain, true)?;
+        write_per_domain_output(&urls, dir.path(), None, output::Format::Plain, true)?;
 
         let example = std::fs::read_to_string(dir.path().join("example.com.txt"))?;
         assert!(example.contains("https://example.com/a"));
@@ -276,7 +304,7 @@ mod tests {
         let nested = base.path().join("nested/output/dir");
         let urls = vec![UrlData::new("https://example.com/a".to_string())];
 
-        write_per_domain_output(&urls, &nested, output::Format::Json, true)?;
+        write_per_domain_output(&urls, &nested, None, output::Format::Json, true)?;
 
         assert!(nested.is_dir());
         let example = std::fs::read_to_string(nested.join("example.com.json"))?;
