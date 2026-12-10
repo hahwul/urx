@@ -2,13 +2,14 @@ use rusqlite::Connection;
 use std::path::Path;
 use std::process::Command;
 
-fn run(home: &Path, cache_path: &Path, action: &str) -> anyhow::Result<serde_json::Value> {
+fn run(home: &Path, cache_path: &Path, action: &[&str]) -> anyhow::Result<serde_json::Value> {
     let output = Command::new(env!("CARGO_BIN_EXE_urx"))
         .arg("--config")
         .arg(home.join("config.toml"))
         .arg("--cache-path")
         .arg(cache_path)
-        .args(["cache", action, "-f", "json"])
+        .args(["cache", "-f", "json"])
+        .args(action)
         .env("HOME", home)
         .env("APPDATA", home)
         .output()?;
@@ -45,9 +46,12 @@ fn reports_can_read_a_legacy_cache_without_migrating_it() -> anyhow::Result<()> 
     }
     let original = std::fs::read(&path)?;
 
-    assert_eq!(run(home, &path, "stats")?["entries"], 1);
-    assert_eq!(run(home, &path, "list")?[0]["domain"], "example.test");
+    assert_eq!(run(home, &path, &["stats"])?["entries"], 1);
+    assert_eq!(run(home, &path, &["list"])?[0]["domain"], "example.test");
     assert_eq!(std::fs::read(&path)?, original);
+
+    assert_eq!(run(home, &path, &["drop", "example.test"])?["dropped"], 1);
+    assert_eq!(run(home, &path, &["stats"])?["entries"], 0);
     Ok(())
 }
 
@@ -60,9 +64,11 @@ fn reports_leave_an_empty_or_missing_cache_alone() -> anyhow::Result<()> {
     let empty = home.join("empty.db");
     std::fs::write(&empty, "")?;
 
-    assert_eq!(run(home, &missing, "stats")?["entries"], 0);
+    assert_eq!(run(home, &missing, &["stats"])?["entries"], 0);
     assert!(!missing.exists());
-    assert_eq!(run(home, &empty, "list")?, serde_json::json!([]));
+    assert_eq!(run(home, &empty, &["list"])?, serde_json::json!([]));
     assert_eq!(std::fs::metadata(&empty)?.len(), 0);
+    let error = run(home, home, &["stats"]).unwrap_err();
+    assert!(error.to_string().contains("Failed to open SQLite database"));
     Ok(())
 }
