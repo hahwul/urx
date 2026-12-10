@@ -417,8 +417,18 @@ impl Config {
             return None;
         }
 
-        if !config_path.exists() && fs::write(&config_path, "").is_err() {
-            return None;
+        if !config_path.exists() {
+            // Another invocation (or the user) can create the file after the
+            // existence check. Open exclusively so its contents survive.
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&config_path)
+            {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(_) => return None,
+            }
         }
 
         Some(config_path)

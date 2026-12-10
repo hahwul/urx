@@ -138,6 +138,10 @@ impl StreamSink {
         }
 
         let mut w = self.lock_writer();
+        // An emitter can have closed the destination while we waited for it.
+        if self.closed.load(Ordering::Relaxed) {
+            return Ok(0);
+        }
         let written = (|| -> std::io::Result<bool> {
             for entry in &batch {
                 let formatted = self.format.format(entry, false);
@@ -147,7 +151,6 @@ impl StreamSink {
             Ok(true)
         })()
         .or_else(broken_pipe_is_ok);
-        drop(w);
 
         match written.context("Failed to write streamed output") {
             Ok(true) => {}
@@ -477,6 +480,38 @@ mod tests {
         // Closed, so the runner stops fetching — but not a failure.
         assert!(sink.is_closed());
         assert!(sink.finish().is_ok());
+    }
+
+    #[test]
+    fn an_emitter_waiting_for_the_writer_stops_when_the_sink_closes() {
+        use std::time::{Duration, Instant};
+
+        let buf = SharedBuf::default();
+        let sink = sink_with(Format::Plain, buf.clone());
+        let url = "https://example.com/waiting";
+
+        std::thread::scope(|scope| {
+            let writer = sink.lock_writer();
+            let emitter = scope.spawn(|| sink.emit(&records(&[url])));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            // Once deduplication has seen this URL, the emitter has passed
+            // the first closed check but still cannot acquire the writer.
+            let queued = loop {
+                if sink.lock_seen().contains(url) {
+                    break true;
+                }
+                if Instant::now() >= deadline {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            sink.closed.store(true, Ordering::Relaxed);
+            drop(writer);
+
+            assert!(queued, "emitter did not reach the writer lock");
+            assert_eq!(emitter.join().unwrap().unwrap(), 0);
+        });
+        assert!(buf.contents().is_empty());
     }
 
     #[test]

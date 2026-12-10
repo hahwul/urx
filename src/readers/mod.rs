@@ -1,7 +1,7 @@
 use crate::utils::stderr_line;
 use anyhow::{Context, Result};
 use std::fs::File;
-use std::io::{BufRead, Read};
+use std::io::{BufRead, ErrorKind, Read};
 use std::path::Path;
 
 mod text_reader;
@@ -32,13 +32,20 @@ fn for_each_line_lossy<R: BufRead>(
         buf.clear();
         let n = reader
             .by_ref()
-            .take(MAX_LINE_BYTES as u64)
+            .take(MAX_LINE_BYTES as u64 + 1)
             .read_until(b'\n', &mut buf)?;
         if n == 0 {
             break;
         }
         let terminated = buf.last() == Some(&b'\n');
-        let hit_cap = n == MAX_LINE_BYTES && !terminated;
+        if n > MAX_LINE_BYTES {
+            first_line = false;
+            line_capped = true;
+            if !terminated {
+                skip_to_newline(&mut reader)?;
+            }
+            continue;
+        }
         let mut bytes = &buf[..];
         if first_line {
             first_line = false;
@@ -48,13 +55,7 @@ fn for_each_line_lossy<R: BufRead>(
             }
         }
         let line = String::from_utf8_lossy(bytes);
-        if !hit_cap {
-            f(line.trim_end_matches(['\n', '\r']), terminated);
-        }
-        if hit_cap {
-            line_capped = true;
-            skip_to_newline(&mut reader)?;
-        }
+        f(line.trim_end_matches(['\n', '\r']), terminated);
     }
     Ok(line_capped)
 }
@@ -62,7 +63,10 @@ fn for_each_line_lossy<R: BufRead>(
 /// Discard input up to and including the next newline (or EOF).
 fn skip_to_newline<R: BufRead>(reader: &mut R) -> std::io::Result<()> {
     loop {
-        let available = reader.fill_buf()?;
+        let available = match reader.fill_buf() {
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            result => result?,
+        };
         if available.is_empty() {
             return Ok(());
         }
@@ -148,7 +152,12 @@ pub(crate) fn collect_capped<R: Read>(
 
     let byte_capped = if reached_byte_limit {
         let mut probe = [0u8; 1];
-        src.read(&mut probe)? != 0
+        loop {
+            match src.read(&mut probe) {
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                result => break result? != 0,
+            }
+        }
     } else {
         false
     };
@@ -300,6 +309,8 @@ fn peek(mut file: File, file_path: &Path) -> Result<(impl Read, Vec<u8>)> {
     for (signature, name) in [
         (&b"\xfd7zXZ\x00"[..], "xz"),
         (&b"PK\x03\x04"[..], "zip"),
+        (&b"PK\x05\x06"[..], "zip"),
+        (&b"PK\x07\x08"[..], "zip"),
         (&b"\x28\xb5\x2f\xfd"[..], "zstd"),
         (&b"BZh"[..], "bzip2"),
     ] {
@@ -381,6 +392,8 @@ mod tests {
         for (head, name) in [
             (&b"\xfd7zXZ\x00\x00"[..], "xz"),
             (b"PK\x03\x04\x14\x00", "zip"),
+            (b"PK\x05\x06\x00\x00", "zip"),
+            (b"PK\x07\x08\x00\x00", "zip"),
         ] {
             let file = tempfile::Builder::new().suffix(".txt").tempfile()?;
             std::fs::write(file.path(), head)?;
@@ -521,6 +534,62 @@ mod tests {
             line_capped,
             "the skipped line should be reported to the caller"
         );
+    }
+
+    #[test]
+    fn line_at_the_cap_is_kept_and_overlong_line_does_not_consume_next() -> Result<()> {
+        let mut input = vec![b'x'; MAX_LINE_BYTES];
+        let mut lengths = Vec::new();
+        assert!(!for_each_line_lossy(&input[..], |line, _| lengths.push(line.len()))?);
+        assert_eq!(lengths, [MAX_LINE_BYTES]);
+
+        input.extend_from_slice(b"\nnext\n");
+        let mut lines = Vec::new();
+        assert!(for_each_line_lossy(&input[..], |line, _| lines.push(line.to_string()))?);
+        assert_eq!(lines, ["next"]);
+        Ok(())
+    }
+
+    struct InterruptOnce {
+        data: std::io::Cursor<&'static [u8]>,
+        at: Option<u64>,
+    }
+
+    impl Read for InterruptOnce {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.at == Some(self.data.position()) {
+                self.at = None;
+                return Err(ErrorKind::Interrupted.into());
+            }
+            self.data.read(buf)
+        }
+    }
+
+    #[test]
+    fn byte_cap_probe_retries_an_interrupted_read() -> Result<()> {
+        let source = InterruptOnce {
+            data: std::io::Cursor::new(b"one"),
+            at: Some(3),
+        };
+        let (urls, _, byte_capped, _, _) =
+            collect_capped(source, 1, 3, |line| Some(line.to_string()))?;
+        assert_eq!(urls, ["one"]);
+        assert!(!byte_capped);
+        Ok(())
+    }
+
+    #[test]
+    fn skipping_an_overlong_line_retries_an_interrupted_read() -> Result<()> {
+        let mut reader = std::io::BufReader::new(InterruptOnce {
+            data: std::io::Cursor::new(b"ignored tail\nnext\n"),
+            at: Some(0),
+        });
+        skip_to_newline(&mut reader)?;
+
+        let mut next = String::new();
+        reader.read_line(&mut next)?;
+        assert_eq!(next, "next\n");
+        Ok(())
     }
 
     #[test]
