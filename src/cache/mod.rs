@@ -42,7 +42,10 @@ pub fn default_sqlite_path() -> PathBuf {
 /// [`CacheManager`], which deliberately exposes only per-key operations, and
 /// because `--no-cache` is irrelevant here: it turns caching off for a *scan*,
 /// while `urx cache` is asking about the store itself.
-pub async fn open_admin(args: &crate::cli::Args) -> Result<Box<dyn CacheAdmin>> {
+pub async fn open_admin(
+    args: &crate::cli::Args,
+    inspect_only: bool,
+) -> Result<Box<dyn CacheAdmin>> {
     match args.cache_type {
         CacheType::Sqlite => {
             let path = args.cache_path.clone().unwrap_or_else(default_sqlite_path);
@@ -55,7 +58,12 @@ pub async fn open_admin(args: &crate::cli::Args) -> Result<Box<dyn CacheAdmin>> 
                     location: path.display().to_string(),
                 }));
             }
-            Ok(Box::new(SqliteCache::new(path).await?))
+            let cache = if inspect_only {
+                SqliteCache::for_inspection(path)
+            } else {
+                SqliteCache::new(path).await?
+            };
+            Ok(Box::new(cache))
         }
         #[cfg(feature = "redis-cache")]
         CacheType::Redis => {
@@ -191,7 +199,7 @@ mod tests {
         let mut args = crate::cli::Args::parse_from(["urx", "cache", "stats"]);
         args.cache_path = Some(path);
 
-        match open_admin(&args).await {
+        match open_admin(&args, true).await {
             Ok(_) => anyhow::bail!("a symlink loop was treated as a missing cache"),
             Err(error) => assert!(error.to_string().contains("Failed to check cache path")),
         }
