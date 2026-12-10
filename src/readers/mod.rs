@@ -670,22 +670,32 @@ mod tests {
     #[test]
     fn url_cap_stops_reading_after_the_first_dropped_record() -> std::io::Result<()> {
         let data = &b"https://example.com/kept\nhttps://example.com/dropped\n"[..];
-        struct StalledReader;
-        impl Read for StalledReader {
-            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::other("read after reaching URL cap"))
-            }
-        }
+        let remainder = &b"https://example.com/unread\n"[..];
 
         for byte_limit in [data.len() as u64, u64::MAX] {
+            let mut tail = remainder;
             let (urls, url_capped, byte_capped, _, _) =
-                collect_capped(data.chain(StalledReader), 1, byte_limit, |line| {
+                collect_capped(data.chain(&mut tail), 1, byte_limit, |line| {
                     Some(line.to_string())
                 })?;
             assert_eq!(urls, ["https://example.com/kept"]);
             assert!(url_capped);
             assert!(!byte_capped);
+            assert_eq!(
+                tail, remainder,
+                "reading should stop before the next record"
+            );
         }
+
+        let unterminated = &data[..data.len() - 1];
+        let (urls, url_capped, byte_capped, last_fragment, _) =
+            collect_capped(unterminated, 1, unterminated.len() as u64, |line| {
+                Some(line.to_string())
+            })?;
+        assert_eq!(urls, ["https://example.com/kept"]);
+        assert!(url_capped);
+        assert!(!byte_capped);
+        assert!(!last_fragment);
         Ok(())
     }
 

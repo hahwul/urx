@@ -199,6 +199,32 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_host_output_reports_its_path_and_other_hosts_are_written() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let invalid_destination = dir.path().join("example.com.txt");
+        std::fs::create_dir(&invalid_destination)?;
+        let urls = [
+            UrlData::new("https://example.com/a".into()),
+            UrlData::new("https://other.test/b".into()),
+        ];
+
+        let error = write_per_domain_output(
+            &urls,
+            dir.path(),
+            Some(dir.path()),
+            output::Format::Plain,
+            true,
+        )
+        .expect_err("a directory cannot be written as a file");
+        assert!(error.to_string().contains("example.com.txt"));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("other.test.txt"))?,
+            "https://other.test/b\n"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn test_render_header_line() {
         let p = plain(&render_header(3, 5));
         // Standalone rule header: 2-space gutter, bold `urx` wordmark, scan
