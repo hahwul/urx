@@ -317,7 +317,9 @@ pub fn redact_redis_url(url: &str) -> String {
             let query: Vec<&str> = query
                 .split('&')
                 .map(|pair| {
-                    if pair.starts_with("pass=") {
+                    // redis-rs decodes query keys before looking up `pass`.
+                    if url::form_urlencoded::parse(pair.as_bytes()).any(|(name, _)| name == "pass")
+                    {
                         "pass=***"
                     } else {
                         pair
@@ -542,6 +544,10 @@ mod tests {
         assert_eq!(
             redact_redis_url("redis+unix:///run/redis.sock?db=1&pass=hunter2"),
             "redis+unix:///run/redis.sock?db=1&pass=***"
+        );
+        assert_eq!(
+            redact_redis_url("redis+unix:///run/redis.sock?db=1&%70ass=hunter2&user=worker"),
+            "redis+unix:///run/redis.sock?db=1&pass=***&user=worker"
         );
     }
 }

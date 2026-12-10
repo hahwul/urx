@@ -17,7 +17,7 @@ pub use types::{CacheBackend, CacheEntry, CacheFilters, CacheKey};
 #[cfg(feature = "redis-cache")]
 pub use redis_impl::RedisCache;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -47,7 +47,10 @@ pub async fn open_admin(args: &crate::cli::Args) -> Result<Box<dyn CacheAdmin>> 
         CacheType::Sqlite => {
             let path = args.cache_path.clone().unwrap_or_else(default_sqlite_path);
             // Looking at the cache must not create one — see [`MissingCache`].
-            if !path.exists() {
+            if !path
+                .try_exists()
+                .with_context(|| format!("Failed to check cache path: {}", path.display()))?
+            {
                 return Ok(Box::new(MissingCache {
                     location: path.display().to_string(),
                 }));
@@ -176,6 +179,24 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
     use tempfile::tempdir;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cache_admin_reports_an_inaccessible_path() -> Result<()> {
+        use clap::Parser;
+
+        let dir = tempdir()?;
+        let path = dir.path().join("cache.db");
+        std::os::unix::fs::symlink("cache.db", &path)?;
+        let mut args = crate::cli::Args::parse_from(["urx", "cache", "stats"]);
+        args.cache_path = Some(path);
+
+        match open_admin(&args).await {
+            Ok(_) => anyhow::bail!("a symlink loop was treated as a missing cache"),
+            Err(error) => assert!(error.to_string().contains("Failed to check cache path")),
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn test_cache_manager_sqlite() -> Result<()> {

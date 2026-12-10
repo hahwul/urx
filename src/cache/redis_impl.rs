@@ -204,13 +204,6 @@ impl CacheBackend for RedisCache {
         let redis_key = self.redis_key(key);
         let json_str = serde_json::to_string(entry).context("Failed to serialize cache entry")?;
 
-        redis::cmd("SET")
-            .arg(&redis_key)
-            .arg(&json_str)
-            .query_async::<()>(&mut conn)
-            .await
-            .context("Failed to set value in Redis")?;
-
         let meta_key = self.redis_meta_key(key);
         let meta_data = serde_json::json!({
             "domain": key.domain,
@@ -219,12 +212,14 @@ impl CacheBackend for RedisCache {
             "baseline": entry.baseline
         });
 
-        redis::cmd("SET")
+        redis::cmd("MSET")
+            .arg(&redis_key)
+            .arg(&json_str)
             .arg(&meta_key)
             .arg(meta_data.to_string())
             .query_async::<()>(&mut conn)
             .await
-            .context("Failed to set metadata in Redis")?;
+            .context("Failed to store the cache entry and its metadata in Redis")?;
 
         Ok(())
     }
@@ -344,6 +339,59 @@ impl CacheAdmin for RedisCache {
 mod tests {
     use super::*;
     use crate::cache::types::CacheFilters;
+
+    #[tokio::test]
+    async fn redis_stores_payload_and_metadata_in_one_command() -> Result<()> {
+        use std::io::Write;
+        use std::time::Duration;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("redis://{}", listener.local_addr()?);
+        let cache = RedisCache {
+            client: redis::Client::open(url.as_str())?,
+            url,
+        };
+        let key = CacheKey::new("example.test", &[], &CacheFilters::default());
+        let mut entry = CacheEntry::new(vec!["https://example.test/a".into()]);
+        entry.baseline = true;
+
+        let timeout = Duration::from_secs(5);
+        let receive_command = async {
+            let (stream, _) = listener.accept().await?;
+            tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
+                let mut stream = stream.into_std()?;
+                stream.set_nonblocking(false)?;
+                stream.set_read_timeout(Some(timeout))?;
+                let mut parser = redis::Parser::new();
+                loop {
+                    let args: Vec<String> =
+                        redis::from_redis_value(parser.parse_value(&mut stream)?)?;
+                    stream.write_all(b"+OK\r\n")?;
+                    // redis-rs sends CLIENT SETINFO while opening a connection.
+                    if args.first().is_some_and(|command| command != "CLIENT") {
+                        return Ok(args);
+                    }
+                }
+            })
+            .await?
+        };
+        let (stored, command) = tokio::time::timeout(timeout, async {
+            tokio::join!(cache.set(&key, &entry), receive_command)
+        })
+        .await?;
+        let command = command?;
+        assert_eq!(command.len(), 5, "{command:?}");
+        assert_eq!(command[0], "MSET");
+        assert_eq!(command[1], cache.redis_key(&key));
+        assert_eq!(command[3], cache.redis_meta_key(&key));
+        let payload: CacheEntry = serde_json::from_str(&command[2])?;
+        let metadata: serde_json::Value = serde_json::from_str(&command[4])?;
+        assert_eq!(payload.urls, entry.urls);
+        assert_eq!(metadata["baseline"], payload.baseline);
+        assert_eq!(metadata["domain"], key.domain);
+        stored?;
+        Ok(())
+    }
 
     async fn create_test_redis() -> Result<RedisCache> {
         // This test requires a Redis server running on localhost:6379

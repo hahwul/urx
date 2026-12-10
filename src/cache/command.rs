@@ -64,27 +64,28 @@ pub enum CacheAction {
     },
 }
 
-/// Print `value` as pretty JSON under `-f json`, or as the text `render` makes.
-fn emit<T: Serialize>(json: bool, value: &T, render: impl FnOnce(&T) -> String) -> Result<()> {
-    let text = if json {
-        format!("{}\n", serde_json::to_string_pretty(value)?)
-    } else {
-        render(value)
-    };
+/// Print the report as one document, using one physical line for JSON Lines.
+fn emit<T: Serialize>(format: Format, value: &T, render: impl FnOnce(&T) -> String) -> Result<()> {
+    let text = render_report(format, value, render)?;
     write_stdout(text.as_bytes())
 }
 
-/// `-f json` / `-f jsonl` switch every subcommand to machine-readable output.
-/// `csv` has no sensible shape for a stats blob, so it — like `plain` and
-/// anything unrecognised — gets the text report.
-fn wants_json(format: Format) -> bool {
-    matches!(format, Format::Json | Format::Jsonl)
+fn render_report<T: Serialize>(
+    format: Format,
+    value: &T,
+    render: impl FnOnce(&T) -> String,
+) -> Result<String> {
+    Ok(match format {
+        Format::Json => format!("{}\n", serde_json::to_string_pretty(value)?),
+        Format::Jsonl => format!("{}\n", serde_json::to_string(value)?),
+        _ => render(value),
+    })
 }
 
 /// Run one `urx cache` subcommand and print its report to stdout.
 pub async fn run(args: &Args, action: &CacheAction) -> Result<()> {
     let admin = super::open_admin(args).await?;
-    let json = wants_json(args.format);
+    let format = args.format;
     let ttl = args.cache_ttl;
 
     match action {
@@ -97,13 +98,13 @@ pub async fn run(args: &Args, action: &CacheAction) -> Result<()> {
                 admin.location(),
                 admin.size_bytes().await?,
             );
-            emit(json, &stats, render_stats)?;
+            emit(format, &stats, render_stats)?;
         }
 
         CacheAction::List { domain } => {
             let entries = admin.entries().await?;
             let rows = summarize_domains(&entries, ttl, domain.as_deref());
-            emit(json, &rows, |v| render_list(v, domain.as_deref()))?;
+            emit(format, &rows, |v| render_list(v, domain.as_deref()))?;
         }
 
         CacheAction::Prune => {
@@ -118,7 +119,7 @@ pub async fn run(args: &Args, action: &CacheAction) -> Result<()> {
                 remaining: before.len().saturating_sub(pruned),
                 ttl_seconds: ttl,
             };
-            emit(json, &report, |v| render_prune(v, expected))?;
+            emit(format, &report, |v| render_prune(v, expected))?;
         }
 
         CacheAction::Drop { domains } => {
@@ -150,7 +151,7 @@ pub async fn run(args: &Args, action: &CacheAction) -> Result<()> {
                     .collect(),
                 unmatched,
             };
-            emit(json, &report, render_drop)?;
+            emit(format, &report, render_drop)?;
         }
 
         CacheAction::Clear { yes } => {
@@ -161,7 +162,7 @@ pub async fn run(args: &Args, action: &CacheAction) -> Result<()> {
             }
             let cleared = admin.clear().await?;
             let report = ClearReport { cleared };
-            emit(json, &report, render_clear)?;
+            emit(format, &report, render_clear)?;
         }
     }
 
@@ -605,12 +606,18 @@ mod tests {
     }
 
     #[test]
-    fn json_is_opt_in_via_the_existing_format_flag() {
-        assert!(wants_json(Format::Json));
-        assert!(wants_json(Format::Jsonl));
-        // csv has no shape for a stats blob; plain text is the honest fallback.
-        assert!(!wants_json(Format::Csv));
-        assert!(!wants_json(Format::Plain));
+    fn jsonl_report_is_one_line_and_preserves_the_report_shape() -> Result<()> {
+        let value = serde_json::json!({ "entries": 4, "domains": 2 });
+        let text = render_report(Format::Jsonl, &value, |_| String::new())?;
+        assert_eq!(text.lines().count(), 1);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&text)?, value);
+        let pretty = render_report(Format::Json, &value, |_| String::new())?;
+        assert!(pretty.lines().count() > 1);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&pretty)?, value);
+        for format in [Format::Csv, Format::Plain, Format::Wordlist] {
+            assert_eq!(render_report(format, &value, |_| "plain".into())?, "plain");
+        }
+        Ok(())
     }
 
     #[test]
