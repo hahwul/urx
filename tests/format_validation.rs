@@ -127,3 +127,32 @@ fn per_host_output_does_not_overwrite_the_aggregate() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_final_flush_fails_the_command() -> anyhow::Result<()> {
+    // This row fits entirely in the buffer. Only the final flush hits ENOSPC.
+    let dir = tempfile::tempdir()?;
+    let urls = dir.path().join("urls.txt");
+    let config = dir.path().join("config.toml");
+    std::fs::write(&urls, "https://example.com/a\n")?;
+    std::fs::write(&config, "")?;
+
+    let output = Command::new(env!("CARGO_BIN_EXE_urx"))
+        .arg("--config")
+        .arg(config)
+        .arg("--files")
+        .arg(urls)
+        .args(["--output", "/dev/full", "--verbose"])
+        .env("HOME", dir.path())
+        .output()?;
+
+    let stderr = String::from_utf8(output.stderr)?;
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("Failed to write to output file"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Results written to"), "{stderr}");
+    Ok(())
+}
