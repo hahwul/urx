@@ -34,8 +34,17 @@ impl Format {
     /// terms (sorted, no repeats); the run-wide union is [`Format::output`]'s
     /// job, which is also why `--format wordlist` is batch-only.
     pub fn format(self, url_data: &UrlData, is_last: bool) -> String {
+        self.format_with_color(url_data, is_last, console::colors_enabled())
+    }
+
+    pub(super) fn format_with_color(
+        self,
+        url_data: &UrlData,
+        is_last: bool,
+        color: bool,
+    ) -> String {
         match self {
-            Format::Plain => plain_line(url_data),
+            Format::Plain => plain_line(url_data, color),
             Format::Json => {
                 let json = json_entry(url_data);
                 if is_last {
@@ -60,7 +69,7 @@ fn json_entry(url_data: &UrlData) -> String {
     serde_json::to_string(url_data).unwrap_or_default()
 }
 
-fn plain_line(url_data: &UrlData) -> String {
+fn plain_line(url_data: &UrlData, color: bool) -> String {
     let url = escape_plain_field(&url_data.url);
     let mut line = match &url_data.status {
         Some(status) => {
@@ -76,20 +85,23 @@ fn plain_line(url_data: &UrlData) -> String {
                 },
                 Err(_) => style(status),
             };
-            format!("{url} [{colored_status}]")
+            format!("{url} [{}]", colored_status.force_styling(color))
         }
         None => url,
     };
     if !url_data.sources.is_empty() {
         let sources = escape_plain_field(&url_data.sources.join(","));
-        line.push_str(&format!(" [{}]", style(sources).cyan()));
+        line.push_str(&format!(
+            " [{}]",
+            style(sources).cyan().force_styling(color)
+        ));
     }
     // Only reached when `--show-meta` asked for it: the caller leaves these
     // fields empty otherwise, so plain output stays a stable pipeline
     // contract by default.
     let meta = plain_meta(url_data);
     if !meta.is_empty() {
-        line.push_str(&format!(" [{}]", style(meta).blue()));
+        line.push_str(&format!(" [{}]", style(meta).blue().force_styling(color)));
     }
     line.push('\n');
     line
@@ -185,7 +197,7 @@ pub(crate) struct CsvLayout([bool; CSV_OPTIONAL_COLUMNS.len()]);
 
 impl CsvLayout {
     /// The layout covering every column at least one of `urls` populates.
-    pub(crate) fn for_rows(urls: &[UrlData]) -> Self {
+    pub(crate) fn for_rows<'a>(urls: impl IntoIterator<Item = &'a UrlData>) -> Self {
         let mut on = [false; CSV_OPTIONAL_COLUMNS.len()];
         for url_data in urls {
             for (slot, value) in on.iter_mut().zip(csv_optional_values(url_data)) {

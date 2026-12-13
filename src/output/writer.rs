@@ -1,8 +1,9 @@
 use crate::utils::url::wordlist_terms;
 use anyhow::{Context, Result};
+use std::borrow::Borrow;
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 
 use super::{Format, UrlData};
@@ -33,26 +34,32 @@ fn finish_stdout_write(result: std::io::Result<()>) -> Result<()> {
 }
 
 impl Format {
-    /// Render the whole result set. Both destinations go through this, so the
-    /// bytes a pipe sees and the bytes a file gets can never drift apart.
+    /// Render owned rows from the aggregate or borrowed rows from a host group.
+    /// Stdout honours the console colour settings. File output disables
+    /// styling locally without changing those settings.
     ///
     /// CSV decides its column layout once for the whole run, so the header and
     /// every row emit exactly the same columns (otherwise rows could carry a
     /// trailing/extra comma the header doesn't, breaking strict CSV parsers).
     /// A wordlist is a set: `/admin/users` and `/admin/roles` contribute
     /// `admin` once, and a `BTreeSet` gives the dedup and the sort in one pass.
-    fn render(self, urls: &[UrlData], out: &mut dyn Write) -> std::io::Result<()> {
+    fn render(
+        self,
+        urls: &[impl Borrow<UrlData>],
+        out: &mut dyn Write,
+        color: bool,
+    ) -> std::io::Result<()> {
+        let rows = urls.iter().map(Borrow::borrow);
         match self {
             Format::Csv => {
-                let layout = super::formatter::CsvLayout::for_rows(urls);
+                let layout = super::formatter::CsvLayout::for_rows(rows.clone());
                 out.write_all(super::formatter::csv_header(&layout).as_bytes())?;
-                for url_data in urls {
+                for url_data in rows {
                     out.write_all(super::formatter::csv_row(url_data, &layout).as_bytes())?;
                 }
             }
             Format::Wordlist => {
-                let terms: BTreeSet<String> =
-                    urls.iter().flat_map(|u| wordlist_terms(&u.url)).collect();
+                let terms: BTreeSet<String> = rows.flat_map(|u| wordlist_terms(&u.url)).collect();
                 for term in &terms {
                     out.write_all(term.as_bytes())?;
                     out.write_all(b"\n")?;
@@ -62,8 +69,11 @@ impl Format {
                 if self == Format::Json {
                     out.write_all(b"[")?;
                 }
-                for (i, url_data) in urls.iter().enumerate() {
-                    out.write_all(self.format(url_data, i == urls.len() - 1).as_bytes())?;
+                for (i, url_data) in rows.enumerate() {
+                    out.write_all(
+                        self.format_with_color(url_data, i == urls.len() - 1, color)
+                            .as_bytes(),
+                    )?;
                 }
                 // The trailing newline ends an interactive run on its own line
                 // and makes the file a proper text file.
@@ -78,32 +88,21 @@ impl Format {
     /// Write `urls` to `output_path`, or to stdout unless `silent`.
     pub fn output(
         self,
-        urls: &[UrlData],
+        urls: &[impl Borrow<UrlData>],
         output_path: Option<PathBuf>,
         silent: bool,
     ) -> Result<()> {
         match output_path {
             Some(path) => {
-                // Writing to a file: suppress ANSI colour. `console` decides on
-                // colour globally from stdout's TTY status, so without
-                // this a run in an interactive terminal would bake escape codes
-                // into the file. Capture the current effective decision and
-                // restore *that* afterward (not blanket auto-detection), so a
-                // later stdout write keeps its colour — and a forced --no-color /
-                // NO_COLOR run stays colourless instead of being re-enabled.
-                let prev_colorize = console::colors_enabled();
-                console::set_colors_enabled(false);
-                let result = File::create(&path)
-                    .context("Failed to create output file")
-                    .and_then(|mut file| {
-                        self.render(urls, &mut file)
-                            .context("Failed to write to output file")
-                    });
-                console::set_colors_enabled(prev_colorize);
-                result
+                let file = File::create(&path).context("Failed to create output file")?;
+                let mut out = BufWriter::new(file);
+                self.render(urls, &mut out, false)
+                    // Drop would silently ignore a failure writing the final buffer.
+                    .and_then(|()| out.flush())
+                    .context("Failed to write to output file")
             }
             None if silent => Ok(()),
-            None => write_stdout(|out| self.render(urls, out)),
+            None => write_stdout(|out| self.render(urls, out, console::colors_enabled())),
         }
     }
 }
@@ -184,29 +183,21 @@ mod tests {
 
     #[test]
     fn test_plain_outputter_file_output() -> Result<()> {
-        let outputter = Format::Plain;
-        let urls = vec![
-            UrlData::new("https://example.com/page1".to_string()),
-            UrlData::with_status(
-                "https://example.com/page2".to_string(),
-                "200 OK".to_string(),
-            ),
-        ];
+        let mut row = UrlData::with_status("https://example.com/a".into(), "200 OK".into())
+            .with_sources(vec!["cc".into()]);
+        row.mime = Some("text/html".into());
+        let urls = [row];
+        let colored = rendered(|out| Format::Plain.render(&urls, out, true));
+        assert!(colored.contains('\x1b'));
 
-        let temp_file = NamedTempFile::new()?;
-        let temp_path = temp_file.path().to_path_buf();
-
-        outputter.output(&urls, Some(temp_path.clone()), false)?;
-
-        let mut content = String::new();
-        let mut file = File::open(&temp_path)?;
-        file.read_to_string(&mut content)?;
-
-        // Check content contains the URLs and status without asserting exact string equality (due to ANSI color codes)
-        assert!(content.contains("https://example.com/page1"));
-        assert!(content.contains("https://example.com/page2"));
-        assert!(content.contains("200 OK"));
-
+        let file = NamedTempFile::new()?;
+        Format::Plain.output(&urls, Some(file.path().into()), false)?;
+        let content = std::fs::read_to_string(file.path())?;
+        assert_eq!(
+            content,
+            "https://example.com/a [200 OK] [cc] [mime=text/html]\n"
+        );
+        assert_eq!(content, crate::test_support::plain(&colored));
         Ok(())
     }
 
@@ -406,21 +397,21 @@ mod tests {
         let urls = sample();
 
         assert_eq!(
-            rendered(|out| Format::Plain.render(&urls, out)),
+            rendered(|out| Format::Plain.render(&urls, out, false)),
             "https://example.com/page1\nhttps://example.com/page2 [200 OK]\n"
         );
         assert_eq!(
-            rendered(|out| Format::Json.render(&urls, out)),
+            rendered(|out| Format::Json.render(&urls, out, false)),
             "[{\"url\":\"https://example.com/page1\"},\
              {\"url\":\"https://example.com/page2\",\"status\":\"200 OK\"}\n]\n"
         );
         assert_eq!(
-            rendered(|out| Format::Jsonl.render(&urls, out)),
+            rendered(|out| Format::Jsonl.render(&urls, out, false)),
             "{\"url\":\"https://example.com/page1\"}\n\
              {\"url\":\"https://example.com/page2\",\"status\":\"200 OK\"}\n"
         );
         assert_eq!(
-            rendered(|out| Format::Csv.render(&urls, out)),
+            rendered(|out| Format::Csv.render(&urls, out, false)),
             "url,status\nhttps://example.com/page1,\nhttps://example.com/page2,200 OK\n"
         );
     }
@@ -429,10 +420,16 @@ mod tests {
     fn test_render_of_an_empty_result_set() {
         let none: Vec<UrlData> = Vec::new();
         // json stays a valid (empty) array; csv still declares its columns.
-        assert_eq!(rendered(|out| Format::Json.render(&none, out)), "[]\n");
-        assert_eq!(rendered(|out| Format::Csv.render(&none, out)), "url\n");
-        assert_eq!(rendered(|out| Format::Plain.render(&none, out)), "");
-        assert_eq!(rendered(|out| Format::Jsonl.render(&none, out)), "");
+        assert_eq!(
+            rendered(|out| Format::Json.render(&none, out, false)),
+            "[]\n"
+        );
+        assert_eq!(
+            rendered(|out| Format::Csv.render(&none, out, false)),
+            "url\n"
+        );
+        assert_eq!(rendered(|out| Format::Plain.render(&none, out, false)), "");
+        assert_eq!(rendered(|out| Format::Jsonl.render(&none, out, false)), "");
     }
 
     #[test]
@@ -441,11 +438,11 @@ mod tests {
             .with_sources(vec!["wayback".into(), "cc".into()])];
 
         assert_eq!(
-            rendered(|out| Format::Csv.render(&urls, out)),
+            rendered(|out| Format::Csv.render(&urls, out, false)),
             "url,sources\nhttps://example.com/a,cc|wayback\n"
         );
         assert_eq!(
-            rendered(|out| Format::Jsonl.render(&urls, out)),
+            rendered(|out| Format::Jsonl.render(&urls, out, false)),
             "{\"url\":\"https://example.com/a\",\"sources\":[\"cc\",\"wayback\"]}\n"
         );
     }

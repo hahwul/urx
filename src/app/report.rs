@@ -146,13 +146,13 @@ pub fn write_per_domain_output(
     std::fs::create_dir_all(dir)
         .with_context(|| format!("Failed to create output directory: {}", dir.display()))?;
 
-    let mut grouped: BTreeMap<String, Vec<UrlData>> = BTreeMap::new();
+    let mut grouped: BTreeMap<String, Vec<&UrlData>> = BTreeMap::new();
     for entry in urls {
         let host = url::Url::parse(&entry.url)
             .ok()
             .and_then(|u| u.host_str().map(|s| s.to_string()))
             .unwrap_or_else(|| "_unknown".to_string());
-        grouped.entry(host).or_default().push(entry.clone());
+        grouped.entry(host).or_default().push(entry);
     }
 
     let ext = output_dir_extension(format);
@@ -321,6 +321,29 @@ mod tests {
         // Unparseable URLs land in _unknown.txt instead of being dropped.
         let unknown = std::fs::read_to_string(dir.path().join("_unknown.txt"))?;
         assert!(unknown.contains("not-a-url"));
+        Ok(())
+    }
+
+    #[test]
+    fn per_host_csv_preserves_row_order_and_uses_each_hosts_columns() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let urls = [
+            UrlData::new("https://example.com/z".into()),
+            UrlData::new("https://other.test/x".into()),
+            UrlData::with_status("https://example.com/a".into(), "200 OK".into())
+                .with_sources(vec!["cc".into(), "otx".into()]),
+        ];
+
+        write_per_domain_output(&urls, dir.path(), None, output::Format::Csv, true)?;
+
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("example.com.csv"))?,
+            "url,status,sources\nhttps://example.com/z,,\nhttps://example.com/a,200 OK,cc|otx\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("other.test.csv"))?,
+            "url\nhttps://other.test/x\n"
+        );
         Ok(())
     }
 
