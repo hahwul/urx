@@ -7,7 +7,7 @@ use rusqlite::{
 use std::path::{Path, PathBuf};
 use tokio::task;
 
-use super::admin::{domain_matches, is_expired, CacheAdmin, EntryMeta, Report};
+use super::admin::{domain_matches, is_expired, CacheAdmin, EntryMeta, Report, UrlCount};
 use super::types::{CacheBackend, CacheEntry, CacheKey};
 
 /// SQLite-based cache implementation
@@ -255,9 +255,94 @@ fn register_domain_filter(conn: &Connection, pattern: String) -> rusqlite::Resul
     )
 }
 
+const CHUNK_BYTES: usize = 256 * 1024;
+
+/// SQLite incremental reads expose the raw bytes of a stored column.
+/// Keep the ordinary SELECT for other encodings and nonstandard schemas.
+fn can_read_incrementally(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT (SELECT encoding FROM pragma_encoding) = 'UTF-8'
+            AND EXISTS (SELECT 1 FROM pragma_table_list('url_cache')
+                        WHERE schema = 'main' AND type = 'table' AND wr = 0)
+            AND EXISTS (SELECT 1 FROM pragma_table_xinfo('url_cache')
+                        WHERE name = 'urls' AND type = 'TEXT' COLLATE NOCASE AND hidden = 0)
+            AND NOT EXISTS (SELECT 1 FROM pragma_table_xinfo('url_cache')
+                            WHERE name = '_rowid_' COLLATE NOCASE)",
+        [],
+        |row| row.get(0),
+    )
+}
+
+/// Read large arrays in batches so SQLite never has to materialize the
+/// whole value. The SELECT cursor holds the same snapshot as this handle.
+fn count_large_row(conn: &Connection, rowid: i64, buf: &mut [u8]) -> Result<usize> {
+    let blob = conn.blob_open(rusqlite::MAIN_DB, "url_cache", "urls", rowid, true)?;
+    let mut offset = 0;
+    let mut total = 0;
+    let mut prefix: &[u8] = b"";
+    loop {
+        // Leave room for a closing quote and array bracket. Reconstruct
+        // the opening delimiter in memory only, never in the database.
+        buf[..prefix.len()].copy_from_slice(prefix);
+        let end = buf.len() - 2;
+        let n = blob.read_at(&mut buf[prefix.len()..end], offset)?;
+        let len = prefix.len() + n;
+        if offset + n == blob.len() {
+            // An empty suffix after a comma is a trailing comma.
+            let count = count_urls(std::str::from_utf8(&buf[..len])?);
+            return Ok(if count == 0 { 0 } else { total + count });
+        }
+
+        // Try ending the batch between two strings. A comma inside a
+        // string can look like a separator, so validate before advancing.
+        let comma = (0..len)
+            .rev()
+            .find(|&i| buf[i] == b',' && buf[..i].trim_ascii_end().ends_with(b"\""));
+        if let Some(i) = comma {
+            buf[i] = b']';
+            let count = count_urls(std::str::from_utf8(&buf[..=i])?);
+            if count != 0 {
+                total += count;
+                offset += i + 1 - prefix.len();
+                prefix = b"[";
+                continue;
+            }
+            buf[i] = b',';
+        }
+
+        // A single string can span many batches. Only count it in the
+        // batch containing its real closing quote. Serde rejects a cut
+        // inside an escape or surrogate pair.
+        let cut = match std::str::from_utf8(&buf[..len]) {
+            Ok(_) => len,
+            Err(e) if e.error_len().is_none() => e.valid_up_to(),
+            Err(e) => return Err(e.into()),
+        };
+        buf[cut..cut + 2].copy_from_slice(b"\"]");
+        let Ok(UrlCount(count)) = serde_json::from_slice(&buf[..cut + 2]) else {
+            break;
+        };
+        total += count - 1;
+        offset += cut - prefix.len();
+        prefix = b"[\"";
+    }
+
+    // If neither boundary is usable, run the standard streaming decoder
+    // from the beginning. Positional reads leave the cursor at zero.
+    count_reader(std::io::BufReader::with_capacity(CHUNK_BYTES, blob))
+}
+
+fn count_reader(reader: impl std::io::Read) -> Result<usize> {
+    match serde_json::from_reader::<_, UrlCount>(reader) {
+        Ok(count) => Ok(count.0),
+        Err(e) if e.is_io() => Err(e.into()),
+        Err(_) => Ok(0),
+    }
+}
+
 /// A corrupt payload still counts as an entry with zero URLs.
 fn count_urls(json: &str) -> usize {
-    serde_json::from_str::<super::admin::UrlCount>(json).map_or(0, |count| count.0)
+    serde_json::from_str::<UrlCount>(json).map_or(0, |count| count.0)
 }
 
 #[async_trait]
@@ -280,10 +365,17 @@ impl CacheAdmin for SqliteCache {
             )? {
                 return Ok(report);
             }
-            let mut sql = if R::COUNT_URLS {
-                String::from("SELECT domain, timestamp, urls FROM url_cache")
-            } else {
+            let incremental = R::COUNT_URLS && can_read_incrementally(conn)?;
+            let mut sql = if !R::COUNT_URLS {
                 String::from("SELECT domain, timestamp FROM url_cache")
+            } else if incremental {
+                // octet_length reads the record header without fetching the text.
+                format!("SELECT domain, timestamp, CASE
+                            WHEN octet_length(urls) > {CHUNK_BYTES} AND typeof(urls) = 'text'
+                            THEN _rowid_
+                            ELSE urls END FROM url_cache")
+            } else {
+                String::from("SELECT domain, timestamp, urls FROM url_cache")
             };
             // By rows.next(), SQLite has already materialized the payload.
             // Filter on the domain before projecting the other columns.
@@ -293,13 +385,25 @@ impl CacheAdmin for SqliteCache {
             }
             let mut stmt = conn.prepare(&sql)?;
             let mut rows = stmt.query([])?;
+            let mut buffer = Vec::new();
             while let Some(row) = rows.next()? {
                 let domain = row.get_ref(0)?.as_str()?;
-                let Ok(timestamp) = row.get_ref(1)?.as_str()?.parse::<DateTime<Utc>>() else {
+                // The cache writer emits RFC 3339. Keep the more permissive
+                // parser for legacy entries with e.g. an unpadded month.
+                let raw = row.get_ref(1)?.as_str()?;
+                let Ok(timestamp) = DateTime::parse_from_rfc3339(raw)
+                    .map(|time| time.to_utc())
+                    .or_else(|_| raw.parse::<DateTime<Utc>>()) else {
                     continue;
                 };
                 let url_count = if R::COUNT_URLS {
-                    count_urls(row.get_ref(2)?.as_str()?)
+                    match row.get_ref(2)? {
+                        rusqlite::types::ValueRef::Integer(id) if incremental => {
+                            buffer.resize(CHUNK_BYTES + 2, 0);
+                            count_large_row(conn, id, &mut buffer)?
+                        }
+                        value => count_urls(value.as_str()?),
+                    }
                 } else {
                     0
                 };
@@ -418,6 +522,111 @@ mod tests {
             let expected = serde_json::from_str::<Vec<String>>(json).map_or(0, |v| v.len());
             assert_eq!(count_urls(json), expected, "{json}");
         }
+    }
+
+    #[test]
+    fn incremental_counts_match_serde_across_boundaries() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch("CREATE TABLE url_cache (urls TEXT)")?;
+        let cases = [
+            r#"["alpha","bravo","charlie","delta","echo","foxtrot",""]"#,
+            r#"["",",","\",","\\", "a,b" , "z", "a\nb", "one"]"#,
+            r#"["first","🦀한글🦀🦀🦀🦀🦀","\uD83E\uDD80","last"]"#,
+            r#"["first","a string with no delimiters for several chunks","last"]"#,
+            r#"["first","second","third","fourth",]"#,
+            r#"["first","second","third",42]"#,
+            r#"["first","second","third","\uD800"]"#,
+            r#"["first","second","third"] trailing data"#,
+            r#"["first","second","third","missing end"#,
+            r#"["first","second","third"]"#,
+        ];
+
+        for json in cases {
+            conn.execute("INSERT INTO url_cache VALUES (?1)", [json])?;
+            let expected = serde_json::from_str::<Vec<String>>(json).map_or(0, |v| v.len());
+            for size in 8..=json.len() {
+                let mut buf = vec![0; size + 2];
+                let count = count_large_row(&conn, conn.last_insert_rowid(), &mut buf)?;
+                assert_eq!(count, expected, "{json} with {size} byte chunks");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn read_failures_are_not_reported_as_zero_urls() -> Result<()> {
+        struct FailedRead;
+        impl std::io::Read for FailedRead {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("unreadable cache"))
+            }
+        }
+        assert!(count_reader(FailedRead)
+            .unwrap_err()
+            .to_string()
+            .contains("unreadable cache"));
+
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch("CREATE TABLE url_cache(urls TEXT);
+                            INSERT INTO url_cache VALUES (CAST(x'5B22FF30303030303030225D' AS TEXT))")?;
+        assert!(count_large_row(&conn, 1, &mut [0; 10]).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reports_read_large_and_small_rows_without_rewriting_them() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("mixed.db");
+        let urls = format!("[{}\"last\"]", "\"a\",".repeat(CHUNK_BYTES));
+        {
+            let conn = Connection::open(&path)?;
+            conn.execute_batch("CREATE TABLE url_cache (domain TEXT, timestamp TEXT, urls TEXT)")?;
+            assert!(can_read_incrementally(&conn)?);
+            for (timestamp, payload) in [
+                ("2020-01-01T00:00:00Z", urls.as_str()),
+                ("2020-1-2 3:4:5 UTC", r#"["x"]"#),
+                ("2020-01-02T18:30:00.003+09:00", &format!("{urls} trailing")),
+            ] {
+                conn.execute(
+                    "INSERT INTO url_cache VALUES ('mixed.test', ?1, ?2)",
+                    [timestamp, payload],
+                )?;
+            }
+        }
+        let before = std::fs::read(&path)?;
+        let cache = SqliteCache::for_inspection(path.clone());
+        let mut counts: Vec<_> = cache
+            .entries()
+            .await?
+            .into_iter()
+            .map(|e| e.url_count)
+            .collect();
+        counts.sort_unstable();
+        assert_eq!(counts, [0, 1, CHUNK_BYTES + 1]);
+        assert_eq!(std::fs::read(path)?, before);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reports_keep_sqlite_decoding_for_nonstandard_tables() -> Result<()> {
+        let dir = tempdir()?;
+        for (i, schema) in [
+            "PRAGMA encoding = 'UTF-16'; CREATE TABLE url_cache (domain TEXT, timestamp TEXT, urls TEXT)",
+            "CREATE TABLE url_cache (domain TEXT PRIMARY KEY, timestamp TEXT, urls TEXT) WITHOUT ROWID",
+            "CREATE TABLE url_cache (_rowid_ INTEGER, domain TEXT, timestamp TEXT, urls TEXT)",
+        ].iter().enumerate() {
+            let path = dir.path().join(format!("{i}.db"));
+            {
+                let conn = Connection::open(&path)?;
+                conn.execute_batch(schema)?;
+                assert!(!can_read_incrementally(&conn)?);
+                let urls = format!(r#"["{}","한글"]"#, "x".repeat(CHUNK_BYTES));
+                conn.execute("INSERT INTO url_cache (domain, timestamp, urls) VALUES ('a.test','2020-01-01T00:00:00Z',?1)", [urls])?;
+            }
+            let entries = SqliteCache::for_inspection(path).entries().await?;
+            assert_eq!(entries[0].url_count, 2);
+        }
+        Ok(())
     }
 
     #[tokio::test]

@@ -30,11 +30,17 @@ impl<'de> serde::Deserialize<'de> for UrlCount {
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<usize, A::Error> {
-                #[derive(serde::Deserialize)]
-                struct Item<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
+                // The reader's scratch buffer already holds decoded escapes.
+                // Validate the type without making an owned copy of each string.
+                struct Item;
+                impl<'de> serde::Deserialize<'de> for Item {
+                    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+                        de.deserialize_str(serde::de::IgnoredAny).map(|_| Item)
+                    }
+                }
 
                 let mut count = 0;
-                while let Some(Item(_url)) = seq.next_element()? {
+                while seq.next_element::<Item>()?.is_some() {
                     count += 1;
                 }
                 Ok(count)
