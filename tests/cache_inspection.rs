@@ -72,3 +72,78 @@ fn reports_leave_an_empty_or_missing_cache_alone() -> anyhow::Result<()> {
     assert!(error.to_string().contains("Failed to open SQLite database"));
     Ok(())
 }
+
+#[test]
+fn reports_group_valid_rows_and_preserve_corrupt_payload_counts() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path();
+    std::fs::write(home.join("config.toml"), "")?;
+    let path = home.join("cache.db");
+    {
+        let conn = Connection::open(&path)?;
+        conn.execute_batch(
+            r#"CREATE TABLE url_cache (domain TEXT, urls TEXT, timestamp TEXT);
+            INSERT INTO url_cache VALUES
+                ('b.test', '["one","two"]', '2020-01-02T00:00:00Z'),
+                ('a.test', '["quote\"","\u2603",""]', '2020-01-01T00:00:00Z'),
+                ('a.test', '["invalid",null]', '2020-01-02T00:00:00Z'),
+                ('a.test', '["extra"] trailing', '2020-01-01T00:00:00Z'),
+                ('skipped.test', '["one"]', 'invalid');"#,
+        )?;
+    }
+    let stats = run(home, &path, &["stats"])?;
+    assert_eq!(stats["entries"], 4);
+    assert_eq!(stats["expired_entries"], 4);
+    assert_eq!(stats["domains"], 2);
+    assert_eq!(stats["urls"], 5);
+    assert_eq!(stats["oldest"], "2020-01-01T00:00:00Z");
+    assert_eq!(stats["newest"], "2020-01-02T00:00:00Z");
+
+    let rows = run(home, &path, &["list"])?;
+    assert_eq!(rows[0]["domain"], "a.test");
+    assert_eq!(rows[0]["urls"], 3);
+    assert_eq!(rows[0]["entries"], 3);
+    assert_eq!(rows[1]["domain"], "b.test");
+    assert_eq!(
+        run(home, &path, &["list", "--domain", "A.*"])?,
+        serde_json::json!([rows[0]])
+    );
+    Ok(())
+}
+
+#[test]
+fn maintenance_uses_metadata_and_counts_overlapping_matches_once() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path();
+    std::fs::write(home.join("config.toml"), "")?;
+    let path = home.join("cache.db");
+    {
+        let conn = Connection::open(&path)?;
+        // A BLOB would fail a TEXT read. Maintenance never needs the payload.
+        conn.execute_batch(
+            "CREATE TABLE url_cache (id INTEGER PRIMARY KEY, cache_key TEXT, domain TEXT,
+                urls TEXT, timestamp TEXT, baseline INTEGER DEFAULT 0);
+            INSERT INTO url_cache (domain, urls, timestamp) VALUES
+                ('a.test', x'FF', '2020-01-01T00:00:00Z'),
+                ('a.test', x'FF', '2020-01-02T00:00:00Z'),
+                ('b.test', x'FF', '2020-01-01T00:00:00Z'),
+                ('c.test', x'FF', '2999-01-01T00:00:00Z');",
+        )?;
+    }
+    let drop = run(home, &path, &["drop", "a.*", "A.test", "absent", "absent"])?;
+    assert_eq!(drop["dropped"], 2);
+    assert_eq!(
+        drop["domains"],
+        serde_json::json!([{"domain": "a.test", "entries": 2}])
+    );
+    assert_eq!(drop["unmatched"], serde_json::json!(["absent", "absent"]));
+    let prune = run(home, &path, &["prune"])?;
+    assert_eq!(prune["pruned"], 1);
+    assert_eq!(prune["remaining"], 1);
+    assert!(run(home, &path, &["clear"])
+        .unwrap_err()
+        .to_string()
+        .contains("--yes"));
+    assert_eq!(run(home, &path, &["clear", "--yes"])?["cleared"], 1);
+    Ok(())
+}

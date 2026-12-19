@@ -2,16 +2,16 @@
 //! settings as a scan.
 
 use std::collections::BTreeMap;
-use std::io::IsTerminal;
+use std::io::{self, BufWriter, IsTerminal, Write};
 
 use anyhow::{Context, Result};
 use indicatif::HumanCount;
 use serde::Serialize;
 
 use super::admin::{
-    domain_matches, is_expired, summarize_domains, summarize_stats, CacheStats, DomainSummary,
+    domain_matches, is_expired, CacheAdmin, CacheStats, DomainList, DomainSummary, EntryMeta,
+    Report, Stats,
 };
-use crate::app::shell::write_stdout;
 use crate::cli::Args;
 use crate::output::Format;
 use crate::utils::stdout_line;
@@ -64,85 +64,131 @@ pub enum CacheAction {
     },
 }
 
-/// Print the report as one document, using one physical line for JSON Lines.
-fn emit<T: Serialize>(format: Format, value: &T, render: impl FnOnce(&T) -> String) -> Result<()> {
-    let text = render_report(format, value, render)?;
-    write_stdout(text.as_bytes())
-}
-
-fn render_report<T: Serialize>(
+/// Keep one buffer for the whole document, including multi-row reports.
+fn emit<T: Serialize>(
     format: Format,
     value: &T,
-    render: impl FnOnce(&T) -> String,
-) -> Result<String> {
-    Ok(match format {
-        Format::Json => format!("{}\n", serde_json::to_string_pretty(value)?),
-        Format::Jsonl => format!("{}\n", serde_json::to_string(value)?),
-        _ => render(value),
-    })
+    plain: impl FnOnce(&mut dyn Write, &T) -> io::Result<()>,
+) -> Result<()> {
+    let mut out = BufWriter::new(io::stdout().lock());
+    match write_report(&mut out, format, value, plain).and_then(|()| out.flush()) {
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => Ok(result?),
+    }
+}
+
+fn write_report<T: Serialize, W: Write>(
+    out: &mut W,
+    format: Format,
+    value: &T,
+    plain: impl FnOnce(&mut dyn Write, &T) -> io::Result<()>,
+) -> io::Result<()> {
+    match format {
+        Format::Json => serde_json::to_writer_pretty(&mut *out, value)?,
+        Format::Jsonl => serde_json::to_writer(&mut *out, value)?,
+        _ => return plain(out, value),
+    }
+    writeln!(out)
+}
+
+impl CacheAction {
+    pub fn inspect_only(&self) -> bool {
+        matches!(self, Self::Stats | Self::List { .. })
+    }
+}
+
+#[derive(Default)]
+struct EntryCounts {
+    ttl: Option<u64>,
+    entries: usize,
+    expired: usize,
+}
+
+impl Report for EntryCounts {
+    fn record(&mut self, entry: EntryMeta) {
+        self.entries += 1;
+        if self.ttl.is_some_and(|ttl| is_expired(entry.timestamp, ttl)) {
+            self.expired += 1;
+        }
+    }
+}
+
+struct DropMatches {
+    hits: BTreeMap<String, usize>,
+    patterns: Vec<(String, bool)>,
+}
+
+impl Report for DropMatches {
+    fn record(&mut self, entry: EntryMeta) {
+        // Record every matching pattern, but count each entry only once.
+        let mut matched = false;
+        for (pattern, seen) in &mut self.patterns {
+            if (!matched || !*seen) && domain_matches(pattern, &entry.domain) {
+                *seen = true;
+                matched = true;
+            }
+        }
+        if matched {
+            *self.hits.entry(entry.domain).or_default() += 1;
+        }
+    }
 }
 
 /// Run one `urx cache` subcommand and print its report to stdout.
-pub async fn run(args: &Args, action: &CacheAction) -> Result<()> {
-    let inspect_only = matches!(action, CacheAction::Stats | CacheAction::List { .. });
-    let admin = super::open_admin(args, inspect_only).await?;
+pub async fn run(args: &Args, action: &CacheAction, admin: &impl CacheAdmin) -> Result<()> {
     let format = args.format;
     let ttl = args.cache_ttl;
 
     match action {
         CacheAction::Stats => {
-            let entries = admin.entries().await?;
-            let stats = summarize_stats(
-                &entries,
-                ttl,
-                admin.backend_name(),
-                admin.location(),
-                admin.size_bytes().await?,
-            );
-            emit(format, &stats, render_stats)?;
+            let stats = admin
+                .inspect(Stats::new(ttl, admin.backend_name(), admin.location()))
+                .await?;
+            let stats = stats.finish(admin.size_bytes().await?);
+            emit(format, &stats, |out, v| {
+                out.write_all(render_stats(v).as_bytes())
+            })?;
         }
 
         CacheAction::List { domain } => {
-            let entries = admin.entries().await?;
-            let rows = summarize_domains(&entries, ttl, domain.as_deref());
-            emit(format, &rows, |v| render_list(v, domain.as_deref()))?;
+            let rows = admin
+                .inspect(DomainList::new(ttl, domain.clone()))
+                .await?
+                .finish();
+            emit(format, &rows, |out, v| {
+                write_list(out, v, domain.as_deref())
+            })?;
         }
 
         CacheAction::Prune => {
-            let before = admin.entries().await?;
-            let expected = before
-                .iter()
-                .filter(|e| is_expired(e.timestamp, ttl))
-                .count();
+            let before = admin
+                .inspect(EntryCounts {
+                    ttl: Some(ttl),
+                    ..Default::default()
+                })
+                .await?;
             let pruned = admin.delete_expired(ttl, false).await?;
             let report = PruneReport {
                 pruned,
-                remaining: before.len().saturating_sub(pruned),
+                remaining: before.entries.saturating_sub(pruned),
                 ttl_seconds: ttl,
             };
-            emit(format, &report, |v| render_prune(v, expected))?;
+            emit(format, &report, |out, v| {
+                out.write_all(render_prune(v, before.expired).as_bytes())
+            })?;
         }
 
         CacheAction::Drop { domains } => {
-            let entries = admin.entries().await?;
-
-            // Resolved before the delete so the report can name the patterns
-            // that matched nothing — a typo'd domain otherwise looks exactly
-            // like a successful no-op.
-            // Counted per entry, not per pattern: an entry two patterns match
-            // is still one entry dropped.
-            let mut hits: BTreeMap<String, usize> = BTreeMap::new();
-            for entry in &entries {
-                if domains.iter().any(|p| domain_matches(p, &entry.domain)) {
-                    *hits.entry(entry.domain.clone()).or_default() += 1;
-                }
-            }
-            let unmatched: Vec<String> = domains
-                .iter()
-                .filter(|p| !entries.iter().any(|e| domain_matches(p, &e.domain)))
-                .cloned()
+            let DropMatches { hits, patterns } = admin
+                .inspect(DropMatches {
+                    hits: BTreeMap::new(),
+                    patterns: domains.iter().cloned().map(|p| (p, false)).collect(),
+                })
+                .await?;
+            let unmatched = patterns
+                .into_iter()
+                .filter_map(|(p, seen)| (!seen).then_some(p))
                 .collect();
-
             let dropped = admin.delete_domains(domains).await?;
             let report = DropReport {
                 dropped,
@@ -152,18 +198,24 @@ pub async fn run(args: &Args, action: &CacheAction) -> Result<()> {
                     .collect(),
                 unmatched,
             };
-            emit(format, &report, render_drop)?;
+            emit(format, &report, write_drop)?;
         }
 
         CacheAction::Clear { yes } => {
-            let entries = admin.entries().await?;
-            if !yes && !confirm_clear(entries.len(), &admin.location())? {
+            if !yes
+                && !confirm_clear(
+                    admin.inspect(EntryCounts::default()).await?.entries,
+                    &admin.location(),
+                )?
+            {
                 stdout_line("Aborted; nothing was deleted.");
                 return Ok(());
             }
             let cleared = admin.clear().await?;
             let report = ClearReport { cleared };
-            emit(format, &report, render_clear)?;
+            emit(format, &report, |out, v| {
+                out.write_all(render_clear(v).as_bytes())
+            })?;
         }
     }
 
@@ -177,8 +229,6 @@ pub async fn run(args: &Args, action: &CacheAction) -> Result<()> {
 /// never confirmed, and assuming "no" would hang or silently do nothing. The
 /// scripted spelling is `--yes`, and the error says so.
 fn confirm_clear(entries: usize, location: &str) -> Result<bool> {
-    use std::io::Write;
-
     if !std::io::stdin().is_terminal() {
         anyhow::bail!(
             "`urx cache clear` deletes every cached entry and stdin is not a terminal, so it cannot ask for confirmation. Re-run with --yes to confirm."
@@ -274,11 +324,15 @@ fn render_stats(s: &CacheStats) -> String {
     out
 }
 
-fn render_list(rows: &[DomainSummary], pattern: Option<&str>) -> String {
+fn write_list(
+    out: &mut dyn Write,
+    rows: &[DomainSummary],
+    pattern: Option<&str>,
+) -> io::Result<()> {
     if rows.is_empty() {
         return match pattern {
-            Some(pat) => format!("No cached domain matches '{pat}'.\n"),
-            None => "The cache is empty.\n".to_string(),
+            Some(pat) => writeln!(out, "No cached domain matches '{pat}'."),
+            None => writeln!(out, "The cache is empty."),
         };
     }
 
@@ -289,32 +343,34 @@ fn render_list(rows: &[DomainSummary], pattern: Option<&str>) -> String {
         .unwrap_or(6)
         .max(6);
 
-    let mut out = format!(
-        "{:<width$}  {:>7}  {:>7}  {:>9}  {:<20}  {}\n",
-        "DOMAIN", "ENTRIES", "EXPIRED", "URLS", "LAST SCAN", "TTL LEFT"
-    );
-    out.push_str(&format!(
-        "{:<width$}  {:>7}  {:>7}  {:>9}  {:<20}  {}\n",
+    writeln!(
+        out,
+        "{:<width$}  {:>7}  {:>7}  {:>9}  {:<20}  TTL LEFT",
+        "DOMAIN", "ENTRIES", "EXPIRED", "URLS", "LAST SCAN"
+    )?;
+    writeln!(
+        out,
+        "{:<width$}  {:>7}  {:>7}  {:>9}  {:<20}  --------",
         "-".repeat(width),
         "-------",
         "-------",
         "---------",
-        "-".repeat(20),
-        "--------"
-    ));
+        "-".repeat(20)
+    )?;
 
     for r in rows {
-        out.push_str(&format!(
-            "{:<width$}  {:>7}  {:>7}  {:>9}  {:<20}  {}\n",
+        writeln!(
+            out,
+            "{:<width$}  {:>7}  {:>7}  {:>9}  {:<20}  {}",
             r.domain,
             r.entries,
             r.expired_entries,
             HumanCount(r.urls as u64),
             stamp(r.last_scan),
             r.ttl_remaining.map_or("expired".to_string(), format_secs),
-        ));
+        )?;
     }
-    out
+    Ok(())
 }
 
 fn render_prune(report: &PruneReport, expected: usize) -> String {
@@ -344,23 +400,22 @@ fn render_prune(report: &PruneReport, expected: usize) -> String {
     out
 }
 
-fn render_drop(report: &DropReport) -> String {
-    let mut out = String::new();
-
+fn write_drop(out: &mut dyn Write, report: &DropReport) -> io::Result<()> {
     if report.dropped == 0 {
-        out.push_str("No cached entry matched; nothing was deleted.\n");
+        writeln!(out, "No cached entry matched; nothing was deleted.")?;
     } else {
         let dword = if report.domains.len() == 1 {
             "domain"
         } else {
             "domains"
         };
-        out.push_str(&format!(
-            "Dropped {} {} across {} {dword}:\n",
+        writeln!(
+            out,
+            "Dropped {} {} across {} {dword}:",
             HumanCount(report.dropped as u64),
             entries_noun(report.dropped),
             report.domains.len()
-        ));
+        )?;
         let width = report
             .domains
             .iter()
@@ -368,22 +423,24 @@ fn render_drop(report: &DropReport) -> String {
             .max()
             .unwrap_or(0);
         for d in &report.domains {
-            out.push_str(&format!(
-                "  {:<width$}  {} {}\n",
+            writeln!(
+                out,
+                "  {:<width$}  {} {}",
                 d.domain,
                 d.entries,
                 entries_noun(d.entries)
-            ));
+            )?;
         }
     }
 
     if !report.unmatched.is_empty() {
-        out.push_str(&format!(
-            "No cached entry matched: {}\n",
+        writeln!(
+            out,
+            "No cached entry matched: {}",
             report.unmatched.join(", ")
-        ));
+        )?;
     }
-    out
+    Ok(())
 }
 
 fn render_clear(report: &ClearReport) -> String {
@@ -459,9 +516,21 @@ fn format_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cache::admin::EntryMeta;
+    use crate::cache::admin::{summarize_domains, summarize_stats};
     use crate::test_support::plain;
     use chrono::Utc;
+
+    fn render_list(rows: &[DomainSummary], pattern: Option<&str>) -> String {
+        let mut buf = Vec::new();
+        write_list(&mut buf, rows, pattern).unwrap();
+        String::from_utf8(buf).unwrap()
+    }
+
+    fn render_drop(report: &DropReport) -> String {
+        let mut buf = Vec::new();
+        write_drop(&mut buf, report).unwrap();
+        String::from_utf8(buf).unwrap()
+    }
 
     fn entry(domain: &str, urls: usize, age_secs: i64) -> EntryMeta {
         EntryMeta {
@@ -609,14 +678,15 @@ mod tests {
     #[test]
     fn jsonl_report_is_one_line_and_preserves_the_report_shape() -> Result<()> {
         let value = serde_json::json!({ "entries": 4, "domains": 2 });
-        let text = render_report(Format::Jsonl, &value, |_| String::new())?;
-        assert_eq!(text.lines().count(), 1);
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&text)?, value);
-        let pretty = render_report(Format::Json, &value, |_| String::new())?;
-        assert!(pretty.lines().count() > 1);
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&pretty)?, value);
+        let render = |format| -> Result<String> {
+            let mut buf = Vec::new();
+            write_report(&mut buf, format, &value, |out, _| out.write_all(b"plain"))?;
+            Ok(String::from_utf8(buf)?)
+        };
+        assert_eq!(render(Format::Jsonl)?, format!("{value}\n"));
+        assert_eq!(render(Format::Json)?, format!("{value:#}\n"));
         for format in [Format::Csv, Format::Plain, Format::Wordlist] {
-            assert_eq!(render_report(format, &value, |_| "plain".into())?, "plain");
+            assert_eq!(render(format)?, "plain");
         }
         Ok(())
     }

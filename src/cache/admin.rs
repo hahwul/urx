@@ -11,6 +11,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
+use std::collections::{BTreeSet, HashMap};
 
 /// One stored entry, reduced to the three facts every report is derived from.
 #[derive(Debug, Clone)]
@@ -22,11 +23,29 @@ pub struct EntryMeta {
     pub timestamp: DateTime<Utc>,
 }
 
+/// A report consumes one entry at a time. SQLite moves the accumulator
+/// into its blocking task and returns only the finished state.
+pub trait Report: Send + 'static {
+    /// Backends may set `EntryMeta::url_count` to zero when this is false.
+    const COUNT_URLS: bool = false;
+
+    fn accepts(&self, _domain: &str) -> bool {
+        true
+    }
+
+    fn record(&mut self, entry: EntryMeta);
+}
+
+#[cfg(test)]
+impl Report for Vec<EntryMeta> {
+    const COUNT_URLS: bool = true;
+
+    fn record(&mut self, entry: EntryMeta) {
+        self.push(entry);
+    }
+}
+
 /// The whole-store operations `urx cache` needs from a backend.
-///
-/// Only the deletions are backend-specific; every number reported by `stats`
-/// and `list` is computed from [`CacheAdmin::entries`] by the free functions
-/// below, so the two backends cannot drift apart in what they report.
 #[async_trait]
 pub trait CacheAdmin: Send + Sync {
     /// `sqlite` or `redis`, as `--cache-type` spells it.
@@ -35,8 +54,18 @@ pub trait CacheAdmin: Send + Sync {
     /// Where the data lives, safe to print (any Redis password is redacted).
     fn location(&self) -> String;
 
-    /// Every entry in the store.
-    async fn entries(&self) -> Result<Vec<EntryMeta>>;
+    /// Feed matching entries to a report. The order is backend-specific.
+    async fn inspect<R: Report>(&self, report: R) -> Result<R>
+    where
+        Self: Sized;
+
+    #[cfg(test)]
+    async fn entries(&self) -> Result<Vec<EntryMeta>>
+    where
+        Self: Sized,
+    {
+        self.inspect(Vec::new()).await
+    }
 
     /// Bytes the cache occupies, or `None` when the backend can't say.
     async fn size_bytes(&self) -> Result<Option<u64>>;
@@ -74,8 +103,8 @@ impl CacheAdmin for MissingCache {
         format!("{} (does not exist yet)", self.location)
     }
 
-    async fn entries(&self) -> Result<Vec<EntryMeta>> {
-        Ok(Vec::new())
+    async fn inspect<R: Report>(&self, report: R) -> Result<R> {
+        Ok(report)
     }
 
     async fn size_bytes(&self) -> Result<Option<u64>> {
@@ -147,8 +176,13 @@ pub fn is_expired(timestamp: DateTime<Utc>, ttl_seconds: u64) -> bool {
 /// `--cache-ttl` is an unvalidated `u64`, so the subtraction saturates rather
 /// than wrapping — so a huge TTL reads as "never expire".
 pub fn ttl_remaining(timestamp: DateTime<Utc>, ttl_seconds: u64) -> Option<i64> {
+    ttl_remaining_at(timestamp, ttl_seconds, Utc::now())
+}
+
+/// Evaluate the entire report at one instant, even across TTL boundaries.
+fn ttl_remaining_at(timestamp: DateTime<Utc>, ttl_seconds: u64, now: DateTime<Utc>) -> Option<i64> {
     let ttl = ttl_seconds.min(i64::MAX as u64) as i64;
-    let elapsed = Utc::now().signed_duration_since(timestamp).num_seconds();
+    let elapsed = now.signed_duration_since(timestamp).num_seconds();
     let left = ttl.saturating_sub(elapsed);
     (left > 0).then_some(left)
 }
@@ -205,58 +239,146 @@ fn glob_matches(pattern: &str, domain: &str) -> bool {
     true
 }
 
-/// Collapse raw entries into one row per domain, newest scan first.
-///
-/// `pattern` filters by domain when given. Ordering is total (last scan
-/// descending, then domain ascending) so two runs over an unchanged cache
-/// print byte-identical output.
+/// Retain one aggregate per matching domain, even when the cache holds
+/// many configurations for the same domain.
+pub struct DomainList {
+    now: DateTime<Utc>,
+    ttl_seconds: u64,
+    pattern: Option<String>,
+    // Only move indices when the map grows. The rows are already in the
+    // vector that will be sorted and printed.
+    positions: HashMap<Box<str>, usize>,
+    rows: Vec<DomainSummary>,
+}
+
+impl DomainList {
+    pub fn new(ttl_seconds: u64, pattern: Option<String>) -> Self {
+        Self {
+            now: Utc::now(),
+            ttl_seconds,
+            pattern,
+            positions: HashMap::new(),
+            rows: Vec::new(),
+        }
+    }
+
+    pub fn finish(self) -> Vec<DomainSummary> {
+        let mut rows = self.rows;
+        drop(self.positions);
+        rows.sort_unstable_by(|a, b| {
+            b.last_scan
+                .cmp(&a.last_scan)
+                .then_with(|| a.domain.cmp(&b.domain))
+        });
+        rows
+    }
+}
+
+impl Report for DomainList {
+    const COUNT_URLS: bool = true;
+
+    fn accepts(&self, domain: &str) -> bool {
+        self.pattern
+            .as_deref()
+            .is_none_or(|p| domain_matches(p, domain))
+    }
+
+    fn record(&mut self, entry: EntryMeta) {
+        let remaining = ttl_remaining_at(entry.timestamp, self.ttl_seconds, self.now);
+        let index = self
+            .positions
+            .entry(entry.domain.into_boxed_str())
+            .or_insert_with_key(|domain| {
+                let idx = self.rows.len();
+                self.rows.push(DomainSummary {
+                    domain: domain.to_string(),
+                    entries: 0,
+                    expired_entries: 0,
+                    urls: 0,
+                    last_scan: entry.timestamp,
+                    ttl_remaining: remaining,
+                });
+                idx
+            });
+        let row = &mut self.rows[*index];
+        row.entries += 1;
+        row.expired_entries += usize::from(remaining.is_none());
+        row.urls += entry.url_count;
+        if entry.timestamp > row.last_scan {
+            row.last_scan = entry.timestamp;
+            row.ttl_remaining = remaining;
+        }
+    }
+}
+
+pub struct Stats {
+    now: DateTime<Utc>,
+    domains: BTreeSet<Box<str>>,
+    totals: CacheStats,
+}
+
+impl Stats {
+    pub fn new(ttl_seconds: u64, backend: &str, location: String) -> Self {
+        Self {
+            now: Utc::now(),
+            domains: BTreeSet::new(),
+            totals: CacheStats {
+                backend: backend.into(),
+                location,
+                ttl_seconds,
+                entries: 0,
+                domains: 0,
+                urls: 0,
+                expired_entries: 0,
+                oldest: None,
+                newest: None,
+                size_bytes: None,
+            },
+        }
+    }
+
+    pub fn finish(mut self, size_bytes: Option<u64>) -> CacheStats {
+        self.totals.domains = self.domains.len();
+        self.totals.size_bytes = size_bytes;
+        self.totals
+    }
+}
+
+impl Report for Stats {
+    const COUNT_URLS: bool = true;
+
+    fn record(&mut self, entry: EntryMeta) {
+        self.domains.insert(entry.domain.into_boxed_str());
+        let totals = &mut self.totals;
+        totals.entries += 1;
+        totals.urls += entry.url_count;
+        totals.expired_entries +=
+            usize::from(ttl_remaining_at(entry.timestamp, totals.ttl_seconds, self.now).is_none());
+        totals.oldest = Some(
+            totals
+                .oldest
+                .map_or(entry.timestamp, |t| t.min(entry.timestamp)),
+        );
+        totals.newest = totals.newest.max(Some(entry.timestamp));
+    }
+}
+
+#[cfg(test)]
 pub fn summarize_domains(
     entries: &[EntryMeta],
     ttl_seconds: u64,
     pattern: Option<&str>,
 ) -> Vec<DomainSummary> {
-    use std::collections::BTreeMap;
-
-    let mut by_domain: BTreeMap<&str, DomainSummary> = BTreeMap::new();
-
+    let mut list = DomainList::new(ttl_seconds, pattern.map(String::from));
     for entry in entries {
-        if let Some(pat) = pattern {
-            if !domain_matches(pat, &entry.domain) {
-                continue;
-            }
+        if list.accepts(&entry.domain) {
+            list.record(entry.clone());
         }
-        let expired = is_expired(entry.timestamp, ttl_seconds) as usize;
-        by_domain
-            .entry(entry.domain.as_str())
-            .and_modify(|row| {
-                row.entries += 1;
-                row.expired_entries += expired;
-                row.urls += entry.url_count;
-                if entry.timestamp > row.last_scan {
-                    row.last_scan = entry.timestamp;
-                    row.ttl_remaining = ttl_remaining(entry.timestamp, ttl_seconds);
-                }
-            })
-            .or_insert_with(|| DomainSummary {
-                domain: entry.domain.clone(),
-                entries: 1,
-                expired_entries: expired,
-                urls: entry.url_count,
-                last_scan: entry.timestamp,
-                ttl_remaining: ttl_remaining(entry.timestamp, ttl_seconds),
-            });
     }
-
-    let mut rows: Vec<DomainSummary> = by_domain.into_values().collect();
-    rows.sort_by(|a, b| {
-        b.last_scan
-            .cmp(&a.last_scan)
-            .then_with(|| a.domain.cmp(&b.domain))
-    });
-    rows
+    list.finish()
 }
 
-/// Roll raw entries up into the `urx cache stats` payload.
+#[cfg(test)]
 pub fn summarize_stats(
     entries: &[EntryMeta],
     ttl_seconds: u64,
@@ -264,25 +386,11 @@ pub fn summarize_stats(
     location: String,
     size_bytes: Option<u64>,
 ) -> CacheStats {
-    use std::collections::HashSet;
-
-    let domains: HashSet<&str> = entries.iter().map(|e| e.domain.as_str()).collect();
-
-    CacheStats {
-        backend: backend.to_string(),
-        location,
-        ttl_seconds,
-        entries: entries.len(),
-        domains: domains.len(),
-        urls: entries.iter().map(|e| e.url_count).sum(),
-        expired_entries: entries
-            .iter()
-            .filter(|e| is_expired(e.timestamp, ttl_seconds))
-            .count(),
-        oldest: entries.iter().map(|e| e.timestamp).min(),
-        newest: entries.iter().map(|e| e.timestamp).max(),
-        size_bytes,
+    let mut stats = Stats::new(ttl_seconds, backend, location);
+    for entry in entries {
+        stats.record(entry.clone());
     }
+    stats.finish(size_bytes)
 }
 
 /// Strip the password out of a Redis URL before it is printed.
