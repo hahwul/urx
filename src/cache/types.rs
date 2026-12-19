@@ -188,8 +188,9 @@ impl CacheFilters {
 
 /// Cache entry containing URLs and metadata
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CacheEntry {
-    pub urls: Vec<String>,
+pub struct CacheEntry<Urls = Vec<String>> {
+    /// Reports can deserialize just the count while validating the same schema.
+    pub urls: Urls,
     pub timestamp: DateTime<Utc>,
     /// An `--incremental` baseline. Those are diffed against with no TTL, so
     /// the expiry sweep must leave them alone.

@@ -118,6 +118,41 @@ fn reports_group_valid_rows_and_preserve_corrupt_payload_counts() -> anyhow::Res
 }
 
 #[test]
+fn sqlite_filters_before_evaluating_the_payload_column() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path();
+    std::fs::write(home.join("config.toml"), "")?;
+    let path = home.join("cache.db");
+    {
+        // Reading the excluded payload raises an SQLite error. Checking
+        // the result alone would miss a filter applied after rows.next().
+        let conn = Connection::open(&path)?;
+        conn.execute_batch(
+            r#"CREATE TABLE url_cache (domain TEXT, timestamp TEXT);
+            INSERT INTO url_cache VALUES
+                ('Ä.test/shop', '2020-01-01T00:00:00Z'),
+                ('excluded.test', '2020-01-02T00:00:00Z');
+            ALTER TABLE url_cache ADD COLUMN urls TEXT AS (
+                CASE WHEN domain='excluded.test' THEN abs(-9223372036854775808)
+                ELSE '["a","b"]' END
+            ) VIRTUAL;"#,
+        )?;
+    }
+
+    for pattern in ["ä.TEST", "Ä*.test", "ä.TEST/SHOP"] {
+        let rows = run(home, &path, &["list", "--domain", pattern])?;
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(rows[0]["domain"], "Ä.test/shop");
+        assert_eq!(rows[0]["urls"], 2);
+    }
+    assert!(run(home, &path, &["list", "--domain", "*"])
+        .unwrap_err()
+        .to_string()
+        .contains("integer overflow"));
+    Ok(())
+}
+
+#[test]
 fn maintenance_uses_metadata_and_counts_overlapping_matches_once() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let home = temp.path();
@@ -197,8 +232,10 @@ fn report_flush_ignores_only_a_closed_reader() -> anyhow::Result<()> {
 }
 
 #[cfg(feature = "redis-cache")]
-#[tokio::test]
-async fn redis_list_uses_the_same_domain_report() -> anyhow::Result<()> {
+async fn redis_report(
+    action: &[&str],
+    replies: Vec<Vec<(&'static str, &'static str)>>,
+) -> anyhow::Result<serde_json::Value> {
     use std::io::Write;
     use std::time::Duration;
 
@@ -208,47 +245,32 @@ async fn redis_list_uses_the_same_domain_report() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("redis://{}", listener.local_addr()?);
     let mut cmd = tokio::process::Command::from(cache_command(home, &home.join("missing.db")));
-    cmd.kill_on_drop(true).args([
-        "--cache-type",
-        "redis",
-        "--redis-url",
-        &url,
-        "-f",
-        "json",
-        "list",
-        "--domain",
-        "*.test",
-    ]);
+    cmd.kill_on_drop(true)
+        .args(["--cache-type", "redis", "--redis-url", &url, "-f", "json"])
+        .args(action);
 
-    // The initial connectivity check and the report use separate connections.
     let timeout = Duration::from_secs(10);
     let serve = async {
-        for _ in 0..2 {
+        for commands in replies {
             let (stream, _) = listener.accept().await?;
             tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
                 let mut stream = stream.into_std()?;
                 stream.set_nonblocking(false)?;
                 stream.set_read_timeout(Some(timeout))?;
                 let mut parser = redis::Parser::new();
-                loop {
-                    let args: Vec<String> =
-                        redis::from_redis_value(parser.parse_value(&mut stream)?)?;
-                    let (reply, done) = match args[0].as_str() {
-                        "CLIENT" => ("+OK\r\n", false),
-                        "PING" => ("+PONG\r\n", true),
-                        "SCAN" => ("*2\r\n:0\r\n*1\r\n+urx:meta:k\r\n", false),
-                        "GET" if args[1] == "urx:meta:k" => (
-                            "+{\"timestamp\":\"2020-01-01T00:00:00Z\",\"domain\":\"a.test\"}\r\n",
-                            false,
-                        ),
-                        "GET" if args[1] == "urx:cache:k" => (
-                            "+{\"timestamp\":\"2020-01-01T00:00:00Z\",\"urls\":[\"a\",\"b\"]}\r\n",
-                            true,
-                        ),
-                        _ => anyhow::bail!("Unexpected Redis command {args:?}"),
-                    };
-                    stream.write_all(reply.as_bytes())?;
-                    if done {
+                for (expected, reply) in commands {
+                    loop {
+                        let args: Vec<String> =
+                            redis::from_redis_value(parser.parse_value(&mut stream)?)?;
+                        if args[0] == "CLIENT" {
+                            stream.write_all(b"+OK\r\n")?;
+                            continue;
+                        }
+                        anyhow::ensure!(
+                            args.join(" ") == expected,
+                            "expected {expected}, got {args:?}"
+                        );
+                        stream.write_all(reply.as_bytes())?;
                         break;
                     }
                 }
@@ -263,8 +285,65 @@ async fn redis_list_uses_the_same_domain_report() -> anyhow::Result<()> {
     served?;
     let output = output?;
     assert!(output.status.success(), "{output:?}");
-    let rows: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+#[cfg(feature = "redis-cache")]
+#[tokio::test]
+async fn redis_list_reads_only_matching_payloads() -> anyhow::Result<()> {
+    let rows = redis_report(
+        &["list", "--domain", "*.test"],
+        vec![
+            vec![("PING", "+PONG\r\n")],
+            vec![
+                (
+                    "SCAN 0 MATCH urx:meta:* COUNT 500",
+                    "*2\r\n:0\r\n*3\r\n+urx:meta:k\r\n+urx:meta:a\r\n+urx:meta:k\r\n",
+                ),
+                (
+                    "GET urx:meta:a",
+                    "+{\"timestamp\":\"2020-01-01T00:00:00Z\",\"domain\":\"omit.example\"}\r\n",
+                ),
+                (
+                    "GET urx:meta:k",
+                    "+{\"timestamp\":\"2020-01-01T00:00:00Z\",\"domain\":\"a.test\"}\r\n",
+                ),
+                (
+                    "GET urx:cache:k",
+                    "+{\"timestamp\":\"2020-01-01T00:00:00Z\",\"urls\":[\"a\",\"b\"]}\r\n",
+                ),
+            ],
+        ],
+    )
+    .await?;
+    assert_eq!(rows.as_array().unwrap().len(), 1);
     assert_eq!(rows[0]["domain"], "a.test");
     assert_eq!(rows[0]["urls"], 2);
+    Ok(())
+}
+
+#[cfg(feature = "redis-cache")]
+#[tokio::test]
+async fn redis_drop_checks_the_payload_only_during_deletion() -> anyhow::Result<()> {
+    let scan = (
+        "SCAN 0 MATCH urx:meta:* COUNT 500",
+        "*2\r\n:0\r\n*1\r\n+urx:meta:k\r\n",
+    );
+    let meta = (
+        "GET urx:meta:k",
+        "+{\"timestamp\":\"2020-01-01T00:00:00Z\",\"domain\":\"a.test\"}\r\n",
+    );
+    let report = redis_report(
+        &["drop", "a.test"],
+        vec![
+            vec![("PING", "+PONG\r\n")],
+            vec![scan, meta],
+            vec![scan, meta, ("GET urx:cache:k", "$-1\r\n")],
+            vec![("DEL urx:cache:k urx:meta:k", ":1\r\n")],
+        ],
+    )
+    .await?;
+    assert_eq!(report["dropped"], 1);
+    assert_eq!(report["domains"][0]["entries"], 1);
     Ok(())
 }
