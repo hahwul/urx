@@ -13,6 +13,38 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
 
+/// Validate the same JSON as `Vec<String>` without retaining the strings.
+/// Serde borrows unescaped strings directly from the current payload.
+pub(super) struct UrlCount(pub usize);
+
+impl<'de> serde::Deserialize<'de> for UrlCount {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        use serde::de::{SeqAccess, Visitor};
+
+        struct Count;
+        impl<'de> Visitor<'de> for Count {
+            type Value = usize;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an array of strings")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<usize, A::Error> {
+                #[derive(serde::Deserialize)]
+                struct Item<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
+
+                let mut count = 0;
+                while let Some(Item(_url)) = seq.next_element()? {
+                    count += 1;
+                }
+                Ok(count)
+            }
+        }
+
+        de.deserialize_seq(Count).map(Self)
+    }
+}
+
 /// One stored entry, reduced to the three facts every report is derived from.
 #[derive(Debug, Clone)]
 pub struct EntryMeta {
@@ -29,8 +61,9 @@ pub trait Report: Send + 'static {
     /// Backends may set `EntryMeta::url_count` to zero when this is false.
     const COUNT_URLS: bool = false;
 
-    fn accepts(&self, _domain: &str) -> bool {
-        true
+    /// Apply this pattern to metadata before reading any matching payloads.
+    fn domain_pattern(&self) -> Option<&str> {
+        None
     }
 
     fn record(&mut self, entry: EntryMeta);
@@ -205,36 +238,30 @@ pub fn domain_matches(pattern: &str, domain: &str) -> bool {
 }
 
 fn glob_matches(pattern: &str, domain: &str) -> bool {
-    let pattern = pattern.to_lowercase();
-    let domain = domain.to_lowercase();
-
     if !pattern.contains('*') {
-        return pattern == domain;
+        return if domain.is_ascii() && pattern.is_ascii() {
+            pattern.eq_ignore_ascii_case(domain)
+        } else {
+            pattern.to_lowercase() == domain.to_lowercase()
+        };
     }
 
-    // Anchored at both ends: the first segment must be a prefix, the last a
-    // suffix, and the middle segments must appear in order in between.
-    let parts: Vec<&str> = pattern.split('*').collect();
-    let last = parts.len() - 1;
-    let mut rest = domain.as_str();
-
-    for (i, part) in parts.iter().enumerate() {
-        if part.is_empty() {
-            continue;
-        }
-        if i == 0 {
-            match rest.strip_prefix(part) {
-                Some(tail) => rest = tail,
-                None => return false,
-            }
-        } else if i == last {
-            return rest.ends_with(part);
-        } else {
-            match rest.find(part) {
-                Some(idx) => rest = &rest[idx + part.len()..],
-                None => return false,
-            }
-        }
+    // Strip both anchors before searching for the middle segments, so
+    // the prefix and suffix cannot consume the same characters.
+    let pattern = pattern.to_lowercase();
+    let domain = domain.to_lowercase();
+    let mut parts = pattern.split('*');
+    let Some(mut rest) = domain
+        .strip_prefix(parts.next().unwrap())
+        .and_then(|tail| tail.strip_suffix(parts.next_back().unwrap()))
+    else {
+        return false;
+    };
+    for part in parts.filter(|p| !p.is_empty()) {
+        let Some((_, tail)) = rest.split_once(part) else {
+            return false;
+        };
+        rest = tail;
     }
     true
 }
@@ -256,7 +283,7 @@ impl DomainList {
         Self {
             now: Utc::now(),
             ttl_seconds,
-            pattern,
+            pattern: pattern.filter(|p| p != "*"),
             positions: HashMap::new(),
             rows: Vec::new(),
         }
@@ -277,10 +304,8 @@ impl DomainList {
 impl Report for DomainList {
     const COUNT_URLS: bool = true;
 
-    fn accepts(&self, domain: &str) -> bool {
-        self.pattern
-            .as_deref()
-            .is_none_or(|p| domain_matches(p, domain))
+    fn domain_pattern(&self) -> Option<&str> {
+        self.pattern.as_deref()
     }
 
     fn record(&mut self, entry: EntryMeta) {
@@ -371,7 +396,10 @@ pub fn summarize_domains(
 ) -> Vec<DomainSummary> {
     let mut list = DomainList::new(ttl_seconds, pattern.map(String::from));
     for entry in entries {
-        if list.accepts(&entry.domain) {
+        if list
+            .domain_pattern()
+            .is_none_or(|p| domain_matches(p, &entry.domain))
+        {
             list.record(entry.clone());
         }
     }
@@ -507,6 +535,10 @@ mod tests {
         // A wildcard must not let the tail overlap what the head consumed.
         assert!(domain_matches("ab*ab", "abab"));
         assert!(!domain_matches("ab*ab", "aba"));
+        assert!(!domain_matches("a*b*c", "ac"));
+        assert!(domain_matches("Ä.TEST", "ä.test/path"));
+        assert!(domain_matches("Ä**b*c*", "äbc/path"));
+        assert!(!domain_matches("*abc*bc", "abc"));
     }
 
     #[test]

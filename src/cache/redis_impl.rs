@@ -2,8 +2,13 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
-use super::admin::{domain_matches, is_expired, CacheAdmin, EntryMeta, Report};
+use super::admin::{domain_matches, is_expired, CacheAdmin, EntryMeta, Report, UrlCount};
 use super::types::{CacheBackend, CacheEntry, CacheKey};
+
+/// Validate the full cache entry while counting strings in place.
+fn count_payload_urls(json: &str) -> usize {
+    serde_json::from_str::<CacheEntry<UrlCount>>(json).map_or(0, |entry| entry.urls.0)
+}
 
 /// Redis-based cache implementation
 /// This is only available when the "redis-cache" feature is enabled
@@ -45,17 +50,27 @@ impl RedisCache {
         format!("urx:meta:{}", key)
     }
 
-    /// Every entry paired with the metadata key it was read from, which the
-    /// deletions need in order to address it again, and whether it is an
-    /// `--incremental` baseline.
+    /// The deletion passes still check that the payload keys are readable
+    /// before deleting anything. A Redis error must abort the sweep.
     async fn entries_with_keys(&self) -> Result<Vec<(String, EntryMeta, bool)>> {
+        let mut entries = Vec::new();
+        self.visit_entries(None, true, |key, entry, baseline| {
+            entries.push((key, entry, baseline));
+        })
+        .await?;
+        Ok(entries)
+    }
+
+    /// Visit one entry at a time. Only the metadata keys must be retained
+    /// across cursor pages to deduplicate Redis SCAN results.
+    async fn visit_entries(
+        &self,
+        pattern: Option<&str>,
+        count_urls: bool,
+        mut visit: impl FnMut(String, EntryMeta, bool) + Send,
+    ) -> Result<()> {
         let mut conn = self.connect().await?;
-        let meta_keys = Self::scan_keys(&mut conn, "urx:meta:*").await?;
-
-        let mut entries = Vec::with_capacity(meta_keys.len());
-        for meta_key in &meta_keys {
-            let (cache_key, meta_key) = Self::pair(meta_key);
-
+        for meta_key in Self::scan_keys(&mut conn, "urx:meta:*").await? {
             let meta: Option<String> = redis::cmd("GET")
                 .arg(&meta_key)
                 .query_async(&mut conn)
@@ -77,20 +92,22 @@ impl RedisCache {
                 continue;
             };
 
-            // The URL count lives in the payload, not the metadata, so it costs
-            // a second read — paid by `urx cache` and by the post-scan expiry
-            // sweep alike.
-            let payload: Option<String> = redis::cmd("GET")
-                .arg(&cache_key)
-                .query_async(&mut conn)
-                .await
-                .context("Failed to get cache entry from Redis")?;
-            let url_count = payload
-                .and_then(|json| serde_json::from_str::<CacheEntry>(&json).ok())
-                .map(|entry| entry.urls.len())
-                .unwrap_or(0);
+            if pattern.is_some_and(|p| !domain_matches(p, domain)) {
+                continue;
+            }
 
-            entries.push((
+            let url_count = if count_urls {
+                let payload: Option<String> = redis::cmd("GET")
+                    .arg(meta_key.replace("urx:meta:", "urx:cache:"))
+                    .query_async(&mut conn)
+                    .await
+                    .context("Failed to get cache entry from Redis")?;
+                payload.as_deref().map_or(0, count_payload_urls)
+            } else {
+                0
+            };
+
+            visit(
                 meta_key,
                 EntryMeta {
                     domain: domain.to_string(),
@@ -98,9 +115,9 @@ impl RedisCache {
                     timestamp,
                 },
                 meta["baseline"].as_bool().unwrap_or(false),
-            ));
+            );
         }
-        Ok(entries)
+        Ok(())
     }
 
     async fn connect(&self) -> Result<redis::aio::MultiplexedConnection> {
@@ -258,11 +275,11 @@ impl CacheAdmin for RedisCache {
     }
 
     async fn inspect<R: Report>(&self, mut report: R) -> Result<R> {
-        for (_, entry, _) in self.entries_with_keys().await? {
-            if report.accepts(&entry.domain) {
-                report.record(entry);
-            }
-        }
+        let pattern = report.domain_pattern().map(str::to_owned);
+        self.visit_entries(pattern.as_deref(), R::COUNT_URLS, |_, entry, _| {
+            report.record(entry)
+        })
+        .await?;
         Ok(report)
     }
 
@@ -339,6 +356,22 @@ impl CacheAdmin for RedisCache {
 mod tests {
     use super::*;
     use crate::cache::types::CacheFilters;
+
+    #[test]
+    fn report_counts_validate_the_same_payload_as_cache_reads() {
+        for json in [
+            r#"{"urls":["a","b\"c"],"timestamp":"2020-01-01T00:00:00Z"}"#,
+            r#"{"urls":["a"],"timestamp":"2020-01-01T00:00:00Z","baseline":true}"#,
+            r#"{"urls":["a",1],"timestamp":"2020-01-01T00:00:00Z"}"#,
+            r#"{"urls":["a"],"timestamp":"invalid"}"#,
+            r#"{"urls":["a"],"timestamp":"2020-01-01T00:00:00Z","baseline":1}"#,
+            r#"{"urls":["a"]}"#,
+        ] {
+            let expected =
+                serde_json::from_str::<CacheEntry>(json).map_or(0, |entry| entry.urls.len());
+            assert_eq!(count_payload_urls(json), expected, "{json}");
+        }
+    }
 
     #[tokio::test]
     async fn redis_stores_payload_and_metadata_in_one_command() -> Result<()> {

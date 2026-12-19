@@ -242,39 +242,22 @@ impl CacheBackend for SqliteCache {
     }
 }
 
-/// Validate the same JSON as `Vec<String>` without retaining the strings.
-/// Serde borrows unescaped strings directly from SQLite's current row.
+/// Reuse the same wildcard, Unicode and host/path rules as cache drop.
+/// The filter is private to this inspection connection.
+fn register_domain_filter(conn: &Connection, pattern: String) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags as Flags;
+
+    conn.create_scalar_function(
+        "urx_matches_domain",
+        1,
+        Flags::SQLITE_UTF8 | Flags::SQLITE_DETERMINISTIC | Flags::SQLITE_DIRECTONLY,
+        move |ctx| Ok(domain_matches(&pattern, ctx.get_raw(0).as_str()?)),
+    )
+}
+
+/// A corrupt payload still counts as an entry with zero URLs.
 fn count_urls(json: &str) -> usize {
-    use serde::de::{SeqAccess, Visitor};
-    use serde::Deserializer;
-
-    struct Count;
-    impl<'de> Visitor<'de> for Count {
-        type Value = usize;
-
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("an array of strings")
-        }
-
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<usize, A::Error> {
-            #[derive(serde::Deserialize)]
-            struct Item<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
-
-            let mut count = 0;
-            while let Some(Item(_url)) = seq.next_element()? {
-                count += 1;
-            }
-            Ok(count)
-        }
-    }
-
-    // A corrupt payload still counts as an entry with zero URLs. Check
-    // for trailing data too, even after reading an otherwise valid array.
-    let mut de = serde_json::Deserializer::from_str(json);
-    match de.deserialize_seq(Count) {
-        Ok(n) if de.end().is_ok() => n,
-        _ => 0,
-    }
+    serde_json::from_str::<super::admin::UrlCount>(json).map_or(0, |count| count.0)
 }
 
 #[async_trait]
@@ -297,18 +280,21 @@ impl CacheAdmin for SqliteCache {
             )? {
                 return Ok(report);
             }
-            let sql = if R::COUNT_URLS {
-                "SELECT domain, timestamp, urls FROM url_cache"
+            let mut sql = if R::COUNT_URLS {
+                String::from("SELECT domain, timestamp, urls FROM url_cache")
             } else {
-                "SELECT domain, timestamp FROM url_cache"
+                String::from("SELECT domain, timestamp FROM url_cache")
             };
-            let mut stmt = conn.prepare(sql)?;
+            // By rows.next(), SQLite has already materialized the payload.
+            // Filter on the domain before projecting the other columns.
+            if let Some(pattern) = report.domain_pattern() {
+                register_domain_filter(conn, pattern.to_owned())?;
+                sql.push_str(" WHERE urx_matches_domain(domain)");
+            }
+            let mut stmt = conn.prepare(&sql)?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
                 let domain = row.get_ref(0)?.as_str()?;
-                if !report.accepts(domain) {
-                    continue;
-                }
                 let Ok(timestamp) = row.get_ref(1)?.as_str()?.parse::<DateTime<Utc>>() else {
                     continue;
                 };
