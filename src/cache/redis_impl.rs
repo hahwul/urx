@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
-use super::admin::{domain_matches, is_expired, CacheAdmin, EntryMeta};
+use super::admin::{domain_matches, is_expired, CacheAdmin, EntryMeta, Report};
 use super::types::{CacheBackend, CacheEntry, CacheKey};
 
 /// Redis-based cache implementation
@@ -257,13 +257,13 @@ impl CacheAdmin for RedisCache {
         super::admin::redact_redis_url(&self.url)
     }
 
-    async fn entries(&self) -> Result<Vec<EntryMeta>> {
-        Ok(self
-            .entries_with_keys()
-            .await?
-            .into_iter()
-            .map(|(_, entry, _)| entry)
-            .collect())
+    async fn inspect<R: Report>(&self, mut report: R) -> Result<R> {
+        for (_, entry, _) in self.entries_with_keys().await? {
+            if report.accepts(&entry.domain) {
+                report.record(entry);
+            }
+        }
+        Ok(report)
     }
 
     async fn size_bytes(&self) -> Result<Option<u64>> {

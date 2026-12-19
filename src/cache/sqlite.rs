@@ -7,7 +7,7 @@ use rusqlite::{
 use std::path::{Path, PathBuf};
 use tokio::task;
 
-use super::admin::{domain_matches, is_expired, CacheAdmin, EntryMeta};
+use super::admin::{domain_matches, is_expired, CacheAdmin, EntryMeta, Report};
 use super::types::{CacheBackend, CacheEntry, CacheKey};
 
 /// SQLite-based cache implementation
@@ -242,6 +242,41 @@ impl CacheBackend for SqliteCache {
     }
 }
 
+/// Validate the same JSON as `Vec<String>` without retaining the strings.
+/// Serde borrows unescaped strings directly from SQLite's current row.
+fn count_urls(json: &str) -> usize {
+    use serde::de::{SeqAccess, Visitor};
+    use serde::Deserializer;
+
+    struct Count;
+    impl<'de> Visitor<'de> for Count {
+        type Value = usize;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an array of strings")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<usize, A::Error> {
+            #[derive(serde::Deserialize)]
+            struct Item<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
+
+            let mut count = 0;
+            while let Some(Item(_url)) = seq.next_element()? {
+                count += 1;
+            }
+            Ok(count)
+        }
+    }
+
+    // A corrupt payload still counts as an entry with zero URLs. Check
+    // for trailing data too, even after reading an otherwise valid array.
+    let mut de = serde_json::Deserializer::from_str(json);
+    match de.deserialize_seq(Count) {
+        Ok(n) if de.end().is_ok() => n,
+        _ => 0,
+    }
+}
+
 #[async_trait]
 impl CacheAdmin for SqliteCache {
     fn backend_name(&self) -> &'static str {
@@ -252,7 +287,7 @@ impl CacheAdmin for SqliteCache {
         self.db_path.display().to_string()
     }
 
-    async fn entries(&self) -> Result<Vec<EntryMeta>> {
+    async fn inspect<R: Report>(&self, mut report: R) -> Result<R> {
         self.with_connection(move |conn| {
             // An empty SQLite file has no cache table until the first write.
             if !conn.query_row(
@@ -260,37 +295,35 @@ impl CacheAdmin for SqliteCache {
                 [],
                 |row| row.get::<_, bool>(0),
             )? {
-                return Ok(Vec::new());
+                return Ok(report);
             }
-            let mut stmt = conn.prepare("SELECT domain, urls, timestamp FROM url_cache")?;
-            let rows = stmt.query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })?;
-
-            let mut entries = Vec::new();
-            for row in rows {
-                let (domain, urls_json, timestamp) = row?;
-                // A row whose payload no longer parses is reported rather than
-                // aborting the whole report: `urx cache` is the tool you reach
-                // for *because* the cache looks wrong, so it has to survive a
-                // corrupt row. It still counts as an entry, with zero URLs.
-                let url_count = serde_json::from_str::<Vec<String>>(&urls_json)
-                    .map(|urls| urls.len())
-                    .unwrap_or(0);
-                let Ok(timestamp) = timestamp.parse::<DateTime<Utc>>() else {
+            let sql = if R::COUNT_URLS {
+                "SELECT domain, timestamp, urls FROM url_cache"
+            } else {
+                "SELECT domain, timestamp FROM url_cache"
+            };
+            let mut stmt = conn.prepare(sql)?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let domain = row.get_ref(0)?.as_str()?;
+                if !report.accepts(domain) {
+                    continue;
+                }
+                let Ok(timestamp) = row.get_ref(1)?.as_str()?.parse::<DateTime<Utc>>() else {
                     continue;
                 };
-                entries.push(EntryMeta {
-                    domain,
+                let url_count = if R::COUNT_URLS {
+                    count_urls(row.get_ref(2)?.as_str()?)
+                } else {
+                    0
+                };
+                report.record(EntryMeta {
+                    domain: domain.to_owned(),
                     url_count,
                     timestamp,
                 });
             }
-            Ok(entries)
+            Ok(report)
         })
         .await
     }
@@ -348,16 +381,15 @@ impl CacheAdmin for SqliteCache {
         let doomed: Vec<i64> = self
             .with_connection(move |conn| {
                 let mut stmt = conn.prepare("SELECT id, domain FROM url_cache")?;
-                let rows = stmt
-                    .query_map([], |row| {
-                        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                    })?
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
-                Ok(rows
-                    .into_iter()
-                    .filter(|(_, domain)| patterns.iter().any(|p| domain_matches(p, domain)))
-                    .map(|(id, _)| id)
-                    .collect())
+                let mut rows = stmt.query([])?;
+                let mut ids = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let domain = row.get_ref(1)?.as_str()?;
+                    if patterns.iter().any(|p| domain_matches(p, domain)) {
+                        ids.push(row.get(0)?);
+                    }
+                }
+                Ok(ids)
             })
             .await?;
 
@@ -382,6 +414,25 @@ mod tests {
     use super::*;
     use crate::cache::types::CacheFilters;
     use tempfile::tempdir;
+
+    #[test]
+    fn counting_matches_string_array_deserialization() {
+        for json in [
+            "[]",
+            r#" ["", "x", "x", "🦀", "\uD83E\uDD80", "\\", "\""] "#,
+            r#"["a", 3]"#,
+            r#"["a", []]"#,
+            r#"["a", {}]"#,
+            r#"["a", "\uD800"]"#,
+            r#"["a",]"#,
+            r#"["a"] []"#,
+            r#"{"urls":["a"]}"#,
+            r#"["a""#,
+        ] {
+            let expected = serde_json::from_str::<Vec<String>>(json).map_or(0, |v| v.len());
+            assert_eq!(count_urls(json), expected, "{json}");
+        }
+    }
 
     #[tokio::test]
     async fn concurrent_openers_can_read_a_migrated_legacy_cache() -> Result<()> {

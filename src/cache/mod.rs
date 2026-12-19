@@ -36,16 +36,10 @@ pub fn default_sqlite_path() -> PathBuf {
     PathBuf::from(home).join(".urx").join("cache.db")
 }
 
-/// Open the cache `--cache-type` names for whole-store inspection.
-///
-/// Separate from `create_cache_manager` because that returns a
-/// [`CacheManager`], which deliberately exposes only per-key operations, and
-/// because `--no-cache` is irrelevant here: it turns caching off for a *scan*,
-/// while `urx cache` is asking about the store itself.
-pub async fn open_admin(
-    args: &crate::cli::Args,
-    inspect_only: bool,
-) -> Result<Box<dyn CacheAdmin>> {
+/// Run one `urx cache <SUBCOMMAND>` with the selected backend. A scan's
+/// `--no-cache` flag has no bearing on explicit maintenance commands.
+pub async fn run_command(args: &crate::cli::Args, command: &Command) -> Result<()> {
+    let Command::Cache { action } = command;
     match args.cache_type {
         CacheType::Sqlite => {
             let path = args.cache_path.clone().unwrap_or_else(default_sqlite_path);
@@ -54,35 +48,30 @@ pub async fn open_admin(
                 .try_exists()
                 .with_context(|| format!("Failed to check cache path: {}", path.display()))?
             {
-                return Ok(Box::new(MissingCache {
+                let missing = MissingCache {
                     location: path.display().to_string(),
-                }));
+                };
+                return command::run(args, action, &missing).await;
             }
-            let cache = if inspect_only {
+            let cache = if action.inspect_only() {
                 SqliteCache::for_inspection(path)
             } else {
                 SqliteCache::new(path).await?
             };
-            Ok(Box::new(cache))
+            command::run(args, action, &cache).await
         }
         #[cfg(feature = "redis-cache")]
         CacheType::Redis => {
             let Some(redis_url) = &args.redis_url else {
                 anyhow::bail!("Redis cache type selected but no --redis-url provided");
             };
-            Ok(Box::new(RedisCache::new(redis_url).await?))
+            command::run(args, action, &RedisCache::new(redis_url).await?).await
         }
         #[cfg(not(feature = "redis-cache"))]
         CacheType::Redis => anyhow::bail!(
             "Redis cache support is not compiled in. Rebuild with `--features redis-cache`, or use --cache-type sqlite."
         ),
     }
-}
-
-/// Run one `urx cache <SUBCOMMAND>`.
-pub async fn run_command(args: &crate::cli::Args, command: &Command) -> Result<()> {
-    let Command::Cache { action } = command;
-    command::run(args, action).await
 }
 
 /// Cache manager that provides a unified interface for different cache backends
@@ -199,7 +188,7 @@ mod tests {
         let mut args = crate::cli::Args::parse_from(["urx", "cache", "stats"]);
         args.cache_path = Some(path);
 
-        match open_admin(&args, true).await {
+        match run_command(&args, args.command.as_ref().unwrap()).await {
             Ok(_) => anyhow::bail!("a symlink loop was treated as a missing cache"),
             Err(error) => assert!(error.to_string().contains("Failed to check cache path")),
         }
