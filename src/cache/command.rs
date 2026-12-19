@@ -744,6 +744,29 @@ mod tests {
     }
 
     #[test]
+    fn multi_line_reports_propagate_short_writes_on_every_line() {
+        let rows = summarize_domains(&[entry("example.test", 1, 7200)], 60, None);
+        let report = DropReport {
+            dropped: 1,
+            domains: vec![DroppedDomain {
+                domain: "example.test".into(),
+                entries: 1,
+            }],
+            unmatched: vec!["missing.test".into()],
+        };
+
+        // A fixed slice runs out of space mid-header, mid-row or in the footer.
+        for limit in 0..render_list(&rows, None).len() {
+            let mut buf = vec![0; limit];
+            assert!(write_list(&mut buf.as_mut_slice(), &rows, None).is_err());
+        }
+        for limit in 0..render_drop(&report).len() {
+            let mut buf = vec![0; limit];
+            assert!(write_drop(&mut buf.as_mut_slice(), &report).is_err());
+        }
+    }
+
+    #[test]
     fn list_distinguishes_an_empty_cache_from_a_pattern_that_matched_nothing() {
         assert!(render_list(&[], None).contains("The cache is empty."));
         let out = render_list(&[], Some("*.example.com"));
