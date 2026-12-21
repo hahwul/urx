@@ -2,7 +2,7 @@
    No dependency: the scoring below is small enough not to justify one. */
 (function () {
   "use strict";
-  var overlay, input, results, index = null, active = -1, rows = [];
+  var opener, overlay, input, results, index = null, active = -1, rows = [];
 
   /* Derive the JSON path from the stylesheet's own URL so a sub-path deploy
      keeps working without a build-time base_url. */
@@ -95,21 +95,31 @@
   }
 
   function open() {
+    opener = document.activeElement;
     overlay.classList.add("open");
     document.documentElement.classList.add("search-lock");
     input.value = "";
-    results.innerHTML = "";
+    render("");
     input.focus();
     if (index) return;
     fetch(searchUrl())
-      .then(function (r) { return r.json(); })
-      .then(function (data) { index = Array.isArray(data) ? data : data.pages || []; })
-      .catch(function () { index = []; });
+      .then(function (r) {
+        if (!r.ok) throw new Error("Search index unavailable");
+        return r.json();
+      })
+      .then(function (data) {
+        index = Array.isArray(data) ? data : data.pages || [];
+        render(input.value.trim());
+      })
+      .catch(function () {
+        results.innerHTML = '<li class="search-empty">Search unavailable. Reopen to retry.</li>';
+      });
   }
 
   function close() {
     overlay.classList.remove("open");
     document.documentElement.classList.remove("search-lock");
+    if (opener) opener.focus();
   }
 
   document.addEventListener("DOMContentLoaded", function () {
@@ -133,10 +143,15 @@
         return;
       }
       if (!isOpen) return;
+      if (e.key === "Tab") {
+        var last = results.querySelector("li:last-child a") || input;
+        if (e.shiftKey && document.activeElement === input) { e.preventDefault(); last.focus(); }
+        if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); input.focus(); }
+      }
       if (e.key === "Escape") { e.preventDefault(); close(); }
       else if (e.key === "ArrowDown") { e.preventDefault(); move(active + 1); }
       else if (e.key === "ArrowUp") { e.preventDefault(); move(active - 1); }
-      else if (e.key === "Enter" && active >= 0) {
+      else if (e.key === "Enter" && active >= 0 && e.target === input) {
         e.preventDefault();
         var a = rows[active].querySelector("a");
         if (a) window.location.href = a.getAttribute("href");

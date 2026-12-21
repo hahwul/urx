@@ -28,7 +28,7 @@
     });
   }
 
-  document.querySelectorAll(".document-body pre > code").forEach(function (code) {
+  document.querySelectorAll(".document-body pre > code, .sample-card pre > code").forEach(function (code) {
     var pre = code.parentNode;
     if (pre.parentNode.classList.contains("code-block")) return;
 

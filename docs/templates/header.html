@@ -18,7 +18,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="{{ page.description | default(site.description, true) | e }}">
   <meta name="theme-color" content="#FBFBF9" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#0B0B0E" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#101113" media="(prefers-color-scheme: dark)">
   <title>{% if page.section == "" %}{{ site.title | e }} - {{ site.description | e }}{% else %}{{ page.title | e }} - {{ site.title | e }}{% endif %}</title>
 
   <link rel="icon" type="image/png" sizes="96x96" href="{{ base_url }}/icons/favicon-96x96.png">
@@ -31,7 +31,7 @@
   {{ canonical_tag }}
   {{ jsonld }}
 
-  <link rel="preload" href="{{ base_url }}/fonts/space-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="{{ base_url }}/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="{{ base_url }}/css/style.css">
   {% if page.section == "" %}<link rel="stylesheet" href="{{ base_url }}/css/landing.css">{% endif %}
   {# The syntax theme is mapped onto the site tokens inside style.css, so no

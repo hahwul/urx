@@ -7,7 +7,7 @@
     <nav class="manual-nav" aria-label="Documentation">
       {% for sec in site.sections | sort(attribute="weight") %}
       {% if sec.name != "" %}
-      <details class="nav-group"{% if page.section == sec.name %} open{% endif %}>
+      <details class="nav-group" open>
         <summary>{{ sec.title | e }}</summary>
         <ul class="nav-links">
           <li><a href="{{ base_url }}{{ sec.url }}"{% if page.url == sec.url %} class="active" aria-current="page"{% endif %}>Overview</a></li>

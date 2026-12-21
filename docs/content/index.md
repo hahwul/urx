@@ -4,49 +4,10 @@ description = "Extract URLs from OSINT archives for security research. A fast, k
 template = "landing.html"
 +++
 
-<section class="hero">
-  <div class="wrap">
-    <h1>Collect every <span class="hot">URL</span> a domain has exposed.</h1>
-    <p class="hero-sub">A Rust CLI that queries up to nine OSINT sources in parallel, then filters and checks the results.</p>
-    <div class="hero-cta">
-      <a href="/getting-started/" class="btn btn-primary">
-        Get started
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
-      </a>
-      <a href="https://github.com/hahwul/urx" class="btn btn-ghost" target="_blank" rel="noopener">
-        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 1.5a10.5 10.5 0 0 0-3.32 20.46c.52.1.71-.23.71-.5v-1.75c-2.9.63-3.52-1.4-3.52-1.4-.47-1.2-1.16-1.52-1.16-1.52-.95-.65.07-.63.07-.63 1.05.07 1.6 1.08 1.6 1.08.93 1.6 2.45 1.14 3.05.87.09-.68.36-1.14.66-1.4-2.32-.26-4.75-1.16-4.75-5.16 0-1.14.4-2.07 1.07-2.8-.1-.26-.46-1.32.1-2.75 0 0 .88-.28 2.88 1.07a9.9 9.9 0 0 1 5.24 0c2-1.35 2.87-1.07 2.87-1.07.57 1.43.21 2.49.1 2.75.67.73 1.07 1.66 1.07 2.8 0 4.01-2.44 4.9-4.76 5.15.37.32.7.95.7 1.92v2.85c0 .28.19.61.72.5A10.5 10.5 0 0 0 12 1.5z"/></svg>
-        View on GitHub
-      </a>
-    </div>
-  </div>
-
-  <div class="wrap showcase rv">
-    <div class="term">
-      <div class="term-bar"><span class="dot" aria-hidden="true"></span> urx &#183; recon</div>
-      <div class="term-body"><pre><span class="prompt">$</span> urx dalfox.hahwul.com <span class="flag">--providers</span> wayback,otx <span class="flag">--check-status</span>
-<span></span>
-Domains         <span class="bar">[====================]</span> 1/1 processed
-Wayback Machine <span class="bar">[====================]</span> <span class="done">done</span>
-OTX             <span class="bar">[====================]</span> <span class="done">done</span>
-Robots.txt      <span class="bar">[====================]</span> <span class="done">done</span>
-Sitemap         <span class="bar">[====================]</span> <span class="done">done</span>
-Filtering       <span class="bar">[====================]</span> 199 URLs
-Testing         <span class="bar">[====================]</span> 199/199 complete
-<span></span>
-https://dalfox.hahwul.com/                         <span class="ok">[200 OK]</span>
-https://dalfox.hahwul.com/.well-known/security.txt <span class="ok">[200 OK]</span>
-https://dalfox.hahwul.com/admin                    <span class="gone">[404 Not Found]</span>
-https://dalfox.hahwul.com/advanced/config/         <span class="gone">[404 Not Found]</span>
-https://dalfox.hahwul.com/llms.txt                 <span class="ok">[200 OK]</span>
-https://dalfox.hahwul.com/sitemap.xml              <span class="ok">[200 OK]</span></pre></div>
-    </div>
-  </div>
-</section>
-
 <section class="section" id="providers">
   <div class="wrap">
     <div class="section-head rv">
-      <h2 class="section-title">Nine sources, one command.</h2>
+      <h2 class="section-title">Data sources</h2>
       <span class="contrail" aria-hidden="true"></span>
       <p class="section-sub">Web archives and threat-intel feeds, queried in parallel. Results are merged and deduplicated. Five sources need no API key.</p>
     </div>
