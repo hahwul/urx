@@ -18,12 +18,18 @@
 
   /* Only give focus to blocks that actually scroll, so keyboard users get the
      scroll affordance without dozens of extra tab stops. */
-  var targets = document.querySelectorAll(".document-body pre, .document-body table");
+  document.querySelectorAll(".document-body table").forEach(function (table) {
+    var wrap = document.createElement("div");
+    wrap.className = "table-scroll";
+    table.before(wrap);
+    wrap.appendChild(table);
+  });
+  var targets = document.querySelectorAll(".document-body pre, .table-scroll");
   if (!targets.length || !window.ResizeObserver) return;
   var ro = new ResizeObserver(function (entries) {
     entries.forEach(function (entry) {
       var el = entry.target;
-      if (el.scrollWidth > el.clientWidth + 1) el.setAttribute("tabindex", "0");
+      if (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) el.setAttribute("tabindex", "0");
       else el.removeAttribute("tabindex");
     });
   });

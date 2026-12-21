@@ -1,4 +1,4 @@
-<div class="docs-container">
+<div class="docs-container{% if page.extra.output_sample %} with-sample{% endif %}">
   {% include "partials/sidebar.html" %}
   <main id="main" class="docs-main">
     <nav class="document-path" aria-label="Breadcrumb">
@@ -10,9 +10,17 @@
 
     <header class="document-heading">
       <h1>{{ page.title | e }}</h1>
-      <span class="contrail" aria-hidden="true"></span>
       {% if page.description %}<p class="document-lede">{{ page.description | e }}</p>{% endif %}
     </header>
+
+    {% if page.extra.output_sample %}
+    {% include "partials/output-sample.html" %}
+    {% elif toc %}
+    <details class="docs-toc-rail" id="tocRail" open>
+      <summary class="docs-toc-title">On this page</summary>
+      {{ toc }}
+    </details>
+    {% endif %}
 
     <article class="document-body">{{ content }}</article>
 
@@ -30,13 +38,4 @@
 
     {% include "partials/page-navigation.html" %}
   </main>
-
-  {# Emitted from Hwaro's native toc variable, so the list ships in the HTML and
-     works with JS off. toc.js only adds scrollspy and the narrow-viewport move. #}
-  {% if toc %}
-  <aside class="docs-toc-rail" id="tocRail" aria-label="On this page">
-    <p class="docs-toc-title">On this page</p>
-    {{ toc }}
-  </aside>
-  {% endif %}
 </div>

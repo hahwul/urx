@@ -1,101 +1,162 @@
-/* =============================================================================
-   urx - landing page
-   Loaded only on the home page. Tokens come from style.css.
-   ============================================================================= */
-
-.landing { padding-bottom: 4rem; }
-.wrap { width: min(100%, 1180px); margin-inline: auto; padding-inline: clamp(20px, 4vw, 40px); }
-.section { padding: clamp(4rem, 9vh, 7rem) 0; }
-
-.section-head { max-width: 60ch; margin-bottom: 2.6rem; }
-.section-title {
-  font-size: clamp(28px, 3.6vw, 42px);
-  font-weight: 650;
-  letter-spacing: -0.035em;
-  line-height: 1.14;
+/* Relay · landing page */
+.landing { padding-top: var(--header-h); }
+.wrap { width: min(87%, 1320px); margin-inline: auto; }
+.section {
+  padding-block: clamp(3.5rem, 6vw, 6rem);
+  border-top: 1px solid var(--line);
 }
-.section-head .contrail { margin: 14px 0 0; }
+.section-head { max-width: 62ch; margin-bottom: 2.6rem; }
+.section-title, .landing .output-sample h2 {
+  font-size: clamp(28px, 3vw, 42px);
+  font-weight: 650;
+  letter-spacing: -0.055em;
+  line-height: 1.12;
+}
+.section-head .contrail { margin-top: 14px; }
 .section-sub { margin-top: 1rem; color: var(--muted); font-size: 1.02rem; line-height: 1.7; }
 
-/* --- Hero ----------------------------------------------------------------- */
-/* Deliberately not min-height:100dvh. The hero copy and both CTAs sit above the
-   fold and the terminal below starts just inside it, so its top edge peeks and
-   invites the scroll instead of being a separate screen. */
+/* The jet and exhaust share a coordinate system so they scale together. */
 .hero {
-  padding: calc(var(--header-h) + clamp(2.5rem, 7vh, 4.5rem)) 0 0;
-  text-align: center;
-}
-.hero h1 {
-  max-width: 17ch;
-  margin-inline: auto;
-  font-size: clamp(38px, 6.4vw, 68px);
-  font-weight: 700;
-  letter-spacing: -0.045em;
-  line-height: 1.05;
-}
-.hero h1 .hot { color: var(--accent-text); }
-.hero-sub {
-  max-width: 52ch;
-  margin: 1.3rem auto 0;
-  color: var(--muted);
-  font-size: clamp(1rem, 1.6vw, 1.14rem);
-  line-height: 1.65;
-}
-.hero-cta {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 0.75rem;
-  margin-top: 2rem;
-}
-
-/* --- Terminal showcase ---------------------------------------------------- */
-/* A real transcript in a <pre>, not a picture of one: selectable, copyable,
-   theme-aware and a fraction of the weight. */
-.showcase { margin-top: clamp(2.5rem, 6vh, 4rem); }
-.term {
-  width: min(100%, 900px);
-  text-align: left;       /* the hero centres its copy; a transcript must not inherit it */
-  margin-inline: auto;
-  border: 1px solid var(--line);
-  border-radius: var(--r-card);
-  background: var(--code-bg);
   overflow: hidden;
-  box-shadow: var(--shadow);
+  background: #ffab30;
+  color: #101113;
 }
-.term-bar {
+.hero ::selection { background: #101113; color: white; }
+.hero .wrap {
+  display: flex;
+  position: relative;
+  align-items: center;
+  min-height: min(39vw, 640px);
+  padding-block: clamp(3.2rem, 4.5vw, 5rem);
+}
+.hero-copy { position: relative; z-index: 1; }
+.hero-label, .sample-label {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.6rem 0.9rem;
-  border-bottom: 1px solid var(--line);
-  background: var(--bg-panel);
-  color: var(--quiet);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 0.04em;
+  gap: 12px;
+  font: 550 12px var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
 }
-.term-bar .dot { width: 7px; height: 7px; border-radius: var(--r-pill); background: var(--accent); }
-.term-body { padding: 1.1rem 1.2rem; overflow-x: auto; scrollbar-width: thin; }
-.term-body pre {
-  padding: 0;
-  border: 0;
-  background: none;
-  font-family: var(--font-mono);
-  font-size: clamp(11px, 1.15vw, 13px);
-  line-height: 1.75;
-  color: var(--text);
+.hero-label::before {
+  content: "";
+  width: 32px;
+  height: 14px;
+  background: repeating-linear-gradient(110deg, currentColor 0 3px, transparent 3px 6px);
+  transform: skew(-10deg);
 }
-.term .prompt { color: var(--accent); }
-.term .flag { color: var(--syn-number); }
-.term .bar { color: var(--syn-comment); }
-.term .done { color: var(--syn-string); }
-.term .ok { color: var(--syn-string); }
-.term .gone { color: var(--quiet); }
-.term .muted { color: var(--quiet); }
+.hero h1 {
+  margin: 1.8rem 0 1.4rem;
+  color: inherit;
+  font-size: min(6.7vw, 109px);
+  font-weight: 760;
+  line-height: 0.96;
+  letter-spacing: -0.079em;
+}
+.hero-sub {
+  max-width: min(43vw, 26em);
+  font-size: clamp(16px, 1.26vw, 19px);
+  font-weight: 460;
+  letter-spacing: -0.015em;
+  line-height: 1.5;
+}
+.hero-cta { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 2.1rem; }
+.hero-cta .btn {
+  border-color: #171819;
+  padding: 0.85rem 1.45rem;
+  font-size: 14px;
+  line-height: 1.5;
+  gap: 11px;
+  outline-color: #171819;
+}
+.hero-cta .btn-primary { color: white; background: #171819; }
+.hero-cta .btn-primary:hover { background: #34363b; }
+.hero-cta .btn-ghost { color: inherit; }
+.hero-cta .btn-ghost:hover { background: #ffffff33; }
+.flight {
+  position: absolute;
+  top: 0;
+  right: -6%;
+  width: 53%;
+  height: 100%;
+  pointer-events: none;
+}
+.flight::before {
+  content: "";
+  position: absolute;
+  inset: 0 -50% 0 -18%;
+  transform: rotate(-29deg);
+  background: repeating-linear-gradient(#151619 0 2px, transparent 2px 8px);
+  mask-image: radial-gradient(ellipse, black, transparent 68%);
+}
+.jet {
+  position: absolute;
+  width: 89%;
+  aspect-ratio: 1.68;
+  left: 4%;
+  top: 48%;
+  background: url("../images/mark-light.webp") center / contain no-repeat;
+  transform: translateY(-50%) rotate(-5deg);
+  filter: drop-shadow(2px 8px 0 #55320829);
+}
+.jet::before {
+  content: "";
+  position: absolute;
+  right: 87%;
+  top: 76%;
+  width: 87%;
+  height: 25%;
+  transform: translateY(-50%) rotate(-25deg);
+  transform-origin: right;
+  background: linear-gradient(#161719 2%, transparent 2% 6%, #161719 6% 11%,
+    transparent 11% 16%, #161719 16% 25%, transparent 25% 29%, #161719 29% 66%,
+    transparent 66% 73%, #161719 73% 79%, transparent 79% 87%, #161719 87% 89%,
+    transparent 89% 98%, #161719 98%);
+  clip-path: polygon(0 0, 98% 0, 100% 50%, 98% 100%, 0 100%);
+}
+
+.landing .output-sample {
+  display: grid;
+  grid-template-columns: 42% minmax(0, 1fr);
+  column-gap: 5%;
+  align-items: center;
+  padding-block: clamp(2.5rem, 3.5vw, 4rem);
+}
+.sample-label { color: var(--accent-text); margin-bottom: 1.25rem; }
+.landing .samples { grid-column: 2; grid-row: 1 / span 2; }
+.landing .output-sample > a {
+  width: fit-content;
+  margin-top: 1rem;
+  font-size: 0.88rem;
+  text-decoration: none;
+}
+.landing .output-sample > a:hover { text-decoration: underline; }
+
+@media (max-width: 1000px) {
+  .wrap { width: 90%; }
+  .hero-cta { gap: 9px; }
+  .hero-cta .btn { padding: 0.75rem 0.95rem; font-size: 13px; gap: 8px; }
+}
+@media (max-width: 860px) {
+  .landing .output-sample { display: block; }
+  .landing .samples { margin-top: 1.2rem; }
+  .landing .output-sample > a { display: inline-block; }
+}
+@media (max-width: 700px) {
+  .hero .wrap { display: block; padding-block: 2.65rem 0; }
+  .hero-label, .sample-label { font-size: 10px; }
+  .hero h1 { font-size: min(13.4vw, 75px); margin: 1.3rem 0 1rem; }
+  .hero-sub { max-width: 26em; font-size: 15px; }
+  .hero-cta { margin-top: 1.5rem; }
+  .flight { position: relative; right: -2%; width: 100%; height: 65vw; margin: 3% auto -4%; }
+  .flight::before { mask-image: radial-gradient(ellipse, black, transparent 63%); }
+}
+@media (max-width: 360px) {
+  .hero-cta .btn { padding-inline: 0.6rem; gap: 5px; }
+}
 
 /* --- Providers: hairline rails -------------------------------------------- */
-.providers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 2.4rem; }
+.providers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 2.4rem; }
 .provider {
   position: relative;
   display: block;
@@ -136,7 +197,7 @@
   margin-top: 0.55rem;
   padding: 0.1rem 0.45rem;
   border: 1px solid var(--line);
-  border-radius: var(--r-pill);
+  border-radius: var(--r-sharp);
   color: var(--quiet);
   font-family: var(--font-mono);
   font-size: 0.68rem;
@@ -163,7 +224,7 @@
 
 /* --- Features: asymmetric bento ------------------------------------------- */
 /* Exactly six cells for six capabilities. No filler tiles. */
-.bento { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; }
+.bento { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
 .cell {
   padding: 1.5rem;
   border: 1px solid var(--line);
@@ -189,7 +250,7 @@
   font-size: 12px;
   line-height: 1.7;
 }
-.cell-code .prompt { color: var(--accent); }
+.cell-code .prompt { color: var(--accent-text); }
 .cell-code .muted { color: var(--quiet); }
 .big-stat {
   display: block;
@@ -254,7 +315,7 @@
   font-size: 0.85rem;
   color: var(--text);
 }
-.cmd .prompt { color: var(--accent); }
+.cmd .prompt { color: var(--accent-text); }
 .cmd .via { margin-left: auto; color: var(--quiet); font-size: 0.72rem; letter-spacing: 0.06em; text-transform: uppercase; }
 
 /* --- Responsive ----------------------------------------------------------- */
@@ -270,7 +331,7 @@
   .bento { grid-template-columns: 1fr; }
   .cell-lead, .cell-wide { grid-column: span 1; }
   .pipeline { grid-template-columns: 1fr; }
-  .hero-cta { flex-direction: column; align-items: stretch; }
-  .hero-cta .btn { justify-content: center; }
-  .term-body { padding: 0.9rem; }
+  .install { padding: 1.8rem 1rem; }
+  .cmd { font-size: 12px; padding: 0.6rem; overflow-wrap: anywhere; }
+  .cmd .via { display: none; }
 }

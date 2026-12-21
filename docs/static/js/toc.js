@@ -1,6 +1,6 @@
 /* The TOC markup comes from Hwaro's native {{ toc }}, so it is already in the
    HTML and works with JS off. This only adds scrollspy, heading anchors, and the
-   move to an inline disclosure on narrow viewports. */
+   initial disclosure state at each breakpoint. */
 (function () {
   "use strict";
   var rail = document.getElementById("tocRail");
@@ -51,26 +51,13 @@
     mark();
   }
 
-  /* --- responsive relocation ---
-     Below 1199px the rail moves into the article, under the page heading. */
   var mq = window.matchMedia("(max-width: 1199px)");
-  var heading = document.querySelector(".document-heading");
-  var main = document.querySelector(".docs-main");
-  var container = rail.parentNode;
-
-  function place() {
-    if (mq.matches) {
-      if (rail.parentNode !== main) {
-        rail.classList.add("inline");
-        heading.insertAdjacentElement("afterend", rail);
-      }
-    } else if (rail.parentNode !== container) {
-      rail.classList.remove("inline");
-      container.appendChild(rail);
-    }
+  function sync() {
+    rail.open = !mq.matches;
   }
-  if (heading && main) {
-    place();
-    mq.addEventListener("change", place);
-  }
+  sync();
+  mq.addEventListener("change", sync);
+  rail.addEventListener("click", function (event) {
+    if (mq.matches && event.target.closest("a")) rail.open = false;
+  });
 })();

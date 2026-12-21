@@ -1,0 +1,42 @@
+<section class="output-sample" aria-label="Sample output">
+  <div class="sample-controls">
+    {% if page.section == "" %}
+    <p class="sample-label" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m4 5 7 7-7 7m9 0h8"/></svg> Sample output</p>
+    <h2>Choose a format</h2>
+    {% else %}
+    <h2>Sample output</h2>
+    {% endif %}
+    <fieldset>
+      <legend>Output format</legend>
+      <label><input type="radio" name="format" value="txt" checked>Plain text</label>
+      <label><input type="radio" name="format" value="jsonl">JSON Lines</label>
+      <label><input type="radio" name="format" value="csv">CSV</label>
+    </fieldset>
+  </div>
+  <div class="samples">
+    <div class="sample-card sample-txt">
+      <p>sample.txt</p>
+      <pre><code class="nohighlight"><span>https://example.org/</span>
+<span>https://example.org/about</span>
+<span>https://example.org/docs</span></code></pre>
+    </div>
+    <div class="sample-card sample-jsonl">
+      <p>sample.jsonl</p>
+      <pre><code class="nohighlight"><span>{"url":"https://example.org/"}</span>
+<span>{"url":"https://example.org/about"}</span>
+<span>{"url":"https://example.org/docs"}</span></code></pre>
+    </div>
+    <div class="sample-card sample-csv">
+      <p>sample.csv</p>
+      <pre><code class="nohighlight"><span>url</span>
+<span>https://example.org/</span>
+<span>https://example.org/about</span>
+<span>https://example.org/docs</span></code></pre>
+    </div>
+  </div>
+  {% if page.section == "" %}
+  <a href="{{ base_url }}/guide/output-formats/">All output formats <span aria-hidden="true">&rarr;</span></a>
+  {% else %}
+  <p>Each example shows the same three URLs.</p>
+  {% endif %}
+</section>

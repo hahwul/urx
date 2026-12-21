@@ -1,6 +1,28 @@
 {% include "header.html" %}
 {% include "partials/nav.html" %}
 <main id="main" class="landing">
+<section class="hero">
+  <div class="wrap">
+    <div class="hero-copy">
+      <p class="hero-label">URL archive CLI &nbsp; / &nbsp; Built with Rust</p>
+      <h1>Nine sources.<br>One URL list.</h1>
+      <p class="hero-sub">urx combines archived URLs, removes duplicates and exports the results in five formats.</p>
+      <div class="hero-cta">
+        <a href="{{ base_url }}/getting-started/installation/" class="btn btn-primary">Install urx
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+        </a>
+        <a href="{{ base_url }}/getting-started/" class="btn btn-ghost">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14"/></svg>
+          Read the docs
+        </a>
+      </div>
+    </div>
+    <div class="flight" aria-hidden="true"><span class="jet"></span></div>
+  </div>
+</section>
+<div class="wrap">
+  {% include "partials/output-sample.html" %}
+</div>
 {{ content }}
 </main>
 {% include "footer.html" %}

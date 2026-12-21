@@ -4,38 +4,25 @@ The decisions the stylesheet depends on. Read this before restyling anything.
 
 ## Direction
 
-Deep-space terminal. Graphite neutrals, one amber accent, jet motif. The site is a
-reference people read while working, so reading beats spectacle: motion is a
-courtesy, never the point.
+Relay pairs a high-contrast amber landing page with a quiet graphite manual.
+The jet and its exhaust share one coordinate system. Keep the hero artwork
+decorative and the heading, description and links in HTML.
 
 ## Palette
 
-Every value is sampled from the logo (`tools/brand/src/mark-source.jpg`).
-
 | Token | Light | Dark | Role |
 |---|---|---|---|
-| `--accent` | `#FCA428` | `#FCA428` | Fills, borders, markers. The thruster ring. |
-| `--accent-text` | `#9C5A0A` | `#FCA428` | Any amber **text** |
-| `--bg` | `#FBFBF9` | `#0B0B0E` | Page |
+| `--accent` | `#FCA428` | `#FCA428` | Fills, borders, markers |
+| `--accent-text` | `#925108` | `#FCA428` | Amber text |
+| `--bg` | `#FBFBF9` | `#101113` | Page |
 | `--text` | `#1F222A` | `#D7DAE3` | Body |
 | `--heading` | `#0F1116` | `#F9F9FA` | Headings |
 | `--muted` | `#5C6270` | `#A2A8B8` | Secondary |
-| `--quiet` | `#6A7080` | `#7F8695` | Small labels |
+| `--quiet` | `#606674` | `#999FAE` | Small labels |
 
-### The one hard rule
-
-Raw `#FCA428` on a light surface is **1.94:1 and fails WCAG AA**. On light backgrounds
-amber is a fill, border or marker colour only. Amber text uses `--accent-text`, which
-drops to `#9C5A0A` (5.23:1). `--accent` and `--accent-text` look redundant. They are not.
-Do not collapse them.
-
-Measured: accent text 9.81:1 dark / 5.22:1 light · body 14.06:1 dark / 15.35:1 light ·
-muted 8.26:1 dark / 5.90:1 light · quiet 5.38:1 dark / 4.78:1 light · primary button
-label on amber 9.46:1. `--quiet` carries 11-12px labels, which WCAG counts as normal
-text, so it clears 4.5:1 rather than the 3:1 large-text threshold.
-
-Primary buttons take near-black text on the amber fill in **both** themes: white on
-amber is 2:1.
+Use `--accent-text` for text on page surfaces. Raw amber fails WCAG AA on
+light backgrounds. The hero surface stays `#FFAB30` in either theme and
+uses near-black ink. The primary action uses white on graphite there.
 
 ## Theming
 
@@ -52,24 +39,19 @@ explicit theme rules; that duplication is deliberate and is the only one in the 
 
 ## Type
 
-- Display: **Space Grotesk**, self-hosted, latin subset, variable. Its default instance
-  is **300**, so every rule that wants weight must say so.
-- Body: system sans stack. No webfont.
-- Mono: **JetBrains Mono**, self-hosted, latin subset.
-
-No Google Fonts CDN: two local woff2 files, 53 KB total.
+Inter carries headings and body text. Space Grotesk sets the urx wordmark.
+JetBrains Mono sets code and labels. All three are local variable Latin
+subsets with their licenses in `static/fonts/`.
 
 ## Shape
 
-One radius system: `--r-sharp: 3px` for nav and docs chrome, `--r-code: 4px` for code,
-`--r-card: 12px` for panels, `--r-pill` for anything interactive. Docs surfaces stay
-near-square for the terminal feel; buttons and chips stay pill.
+Use 3px corners for navigation, 4px for buttons and code, and 6px for panels.
 
 ## The contrail
 
 The logo's amber exhaust line is the site's one recurring device:
 
-- a short segment under section and page headings
+- a short segment under landing section headings
 - a 2px left edge on the active sidebar link
 - a segment on each provider rule that runs to full width on hover
 - a gradient fading across the four pipeline stages
@@ -81,19 +63,24 @@ than inventing another marker.
 
 `MOTION_INTENSITY` is deliberately low. Scroll reveals on landing sections, hover
 transitions, and nothing else. Everything animated sits behind both
-`prefers-reduced-motion: no-preference` and a `has-js` class, so with either absent the
+`prefers-reduced-motion: no-preference` and a script-applied `pending` class, so with either absent the
 content is simply visible. A global reduce kill-switch closes the stylesheet.
 
 No scroll hijacking, no parallax, no marquees, no infinite loops.
 
 ## Layout
 
-3-column grid: sidebar 238px / content max 780px / TOC 196px, container max 1600px.
-Both rails are `position: sticky`, not fixed, so the footer spans the true page width.
+The 1600px shell holds a 238px sidebar and the document. At 1200px and
+above, the article shares a grid with a sticky 196px table of contents.
+Smaller screens show the same native disclosure below the title. At 860px
+the navigation collapses. At 600px page padding tightens.
 
-Breakpoints: 1200px TOC rail appears · 1199px TOC moves inline under the heading ·
-860px header collapses to a hamburger and the sidebar becomes a disclosure · 600px
-padding tightens.
+`templates/landing.html` contains the hero and includes the output preview
+before the remaining sections in `content/index.md`. The output formats
+guide opts into the same partial with `[extra] output_sample = true`.
+It replaces the contents rail on that short page. Keep each record in
+a separate span so visual line numbers stay aligned when a URL wraps.
+Native radio controls switch examples even with JavaScript disabled.
 
 ## Navigation is derived, never hand-maintained
 
@@ -120,7 +107,9 @@ illustration. Notes worth keeping:
 ## Checks before shipping a visual change
 
 1. Both themes, at 1440 / 1024 / 390 px.
-2. `guide/cli-options` is the stress test: 702 lines, the longest TOC.
+2. `guide/cli-options` is the stress test: the longest TOC.
 3. Every amber text pair against its actual background.
 4. `hwaro doctor` and `hwaro tool check-links`.
-5. Keyboard: tab to the search button, Cmd-K, arrows, Escape.
+5. Open search with Cmd/Ctrl-K, navigate with arrows and close with Escape.
+6. Switch sample formats by keyboard on the home page and output guide.
+   Verify copied records omit line numbers and respect line breaks.
