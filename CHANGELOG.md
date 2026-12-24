@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### CLI
+- Preview expired or matching entries with `urx cache prune --dry-run` and `urx cache drop --dry-run`.
+- Process local files with `--offline` to reject network operations and active webhooks.
+- Protect an existing `--output` file with `--no-clobber`, including when streaming.
+
 ### Filtering
 - New preset `only-tokens`: URLs that carry a credential in the URL itself — token, key and password parameters, pre-signed storage URLs, JWTs and Google API keys
 - Custom presets: `[presets.<name>]` in the config file bundles filter lists under a name that `-p <name>` selects

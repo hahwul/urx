@@ -9,7 +9,7 @@ use indicatif::HumanCount;
 use serde::Serialize;
 
 use super::admin::{
-    domain_matches, is_expired, CacheAdmin, CacheStats, DomainList, DomainSummary, EntryMeta,
+    domain_matches, ttl_remaining_at, CacheAdmin, CacheStats, DomainList, DomainSummary, EntryMeta,
     Report, Stats,
 };
 use crate::cli::Args;
@@ -47,13 +47,21 @@ pub enum CacheAction {
 
     /// Delete entries older than --cache-ttl, leaving everything still fresh
     /// (--incremental baselines older than that go too)
-    Prune,
+    Prune {
+        /// Preview expired entries without changing the cache
+        #[clap(long)]
+        dry_run: bool,
+    },
 
     /// Delete every entry for the given domains
     Drop {
         /// Domains (or `*` patterns) whose entries should be deleted
         #[clap(value_name = "DOMAIN", required = true, long_help = PATTERN_HELP)]
         domains: Vec<String>,
+
+        /// Preview matching entries without changing the cache
+        #[clap(long)]
+        dry_run: bool,
     },
 
     /// Delete every entry in the cache
@@ -93,21 +101,34 @@ fn write_report<T: Serialize, W: Write>(
 
 impl CacheAction {
     pub fn inspect_only(&self) -> bool {
-        matches!(self, Self::Stats | Self::List { .. })
+        match self {
+            Self::Stats | Self::List { .. } => true,
+            Self::Prune { dry_run } | Self::Drop { dry_run, .. } => *dry_run,
+            Self::Clear { .. } => false,
+        }
     }
 }
 
 #[derive(Default)]
 struct EntryCounts {
-    ttl: Option<u64>,
+    // Use one instant for the whole sweep, as in stats and list.
+    expiry: Option<(u64, chrono::DateTime<chrono::Utc>)>,
     entries: usize,
     expired: usize,
 }
 
 impl Report for EntryCounts {
+    fn record_undated(&mut self, _domain: String) {
+        // The sweep skips an unreadable timestamp, so this entry remains.
+        self.entries += 1;
+    }
+
     fn record(&mut self, entry: EntryMeta) {
         self.entries += 1;
-        if self.ttl.is_some_and(|ttl| is_expired(entry.timestamp, ttl)) {
+        if self
+            .expiry
+            .is_some_and(|(ttl, now)| ttl_remaining_at(entry.timestamp, ttl, now).is_none())
+        {
             self.expired += 1;
         }
     }
@@ -120,16 +141,26 @@ struct DropMatches {
 
 impl Report for DropMatches {
     fn record(&mut self, entry: EntryMeta) {
+        self.record_domain(entry.domain);
+    }
+
+    fn record_undated(&mut self, domain: String) {
+        self.record_domain(domain);
+    }
+}
+
+impl DropMatches {
+    fn record_domain(&mut self, domain: String) {
         // Record every matching pattern, but count each entry only once.
         let mut matched = false;
         for (pattern, seen) in &mut self.patterns {
-            if (!matched || !*seen) && domain_matches(pattern, &entry.domain) {
+            if (!matched || !*seen) && domain_matches(pattern, &domain) {
                 *seen = true;
                 matched = true;
             }
         }
         if matched {
-            *self.hits.entry(entry.domain).or_default() += 1;
+            *self.hits.entry(domain).or_default() += 1;
         }
     }
 }
@@ -160,13 +191,32 @@ pub async fn run(args: &Args, action: &CacheAction, admin: &impl CacheAdmin) -> 
             })?;
         }
 
-        CacheAction::Prune => {
+        CacheAction::Prune { dry_run } => {
             let before = admin
                 .inspect(EntryCounts {
-                    ttl: Some(ttl),
+                    expiry: Some((ttl, chrono::Utc::now())),
                     ..Default::default()
                 })
                 .await?;
+            if *dry_run {
+                let preview = PrunePreview {
+                    would_delete: before.expired,
+                    would_retain: before.entries - before.expired,
+                    ttl_seconds: ttl,
+                    include_baselines: true,
+                };
+                return emit(format, &preview, |out, v| {
+                    writeln!(
+                        out,
+                        "Would delete {} expired {} (--cache-ttl {}s) and retain {}.",
+                        HumanCount(v.would_delete as u64),
+                        entries_noun(v.would_delete),
+                        v.ttl_seconds,
+                        HumanCount(v.would_retain as u64)
+                    )?;
+                    writeln!(out, "Pruning includes expired --incremental baselines.")
+                });
+            }
             let pruned = admin.delete_expired(ttl, false).await?;
             let report = PruneReport {
                 pruned,
@@ -178,7 +228,7 @@ pub async fn run(args: &Args, action: &CacheAction, admin: &impl CacheAdmin) -> 
             })?;
         }
 
-        CacheAction::Drop { domains } => {
+        CacheAction::Drop { domains, dry_run } => {
             let DropMatches { hits, patterns } = admin
                 .inspect(DropMatches {
                     hits: BTreeMap::new(),
@@ -189,9 +239,13 @@ pub async fn run(args: &Args, action: &CacheAction, admin: &impl CacheAdmin) -> 
                 .into_iter()
                 .filter_map(|(p, seen)| (!seen).then_some(p))
                 .collect();
-            let dropped = admin.delete_domains(domains).await?;
+            let count = if *dry_run {
+                DropCount::WouldDelete(hits.values().sum())
+            } else {
+                DropCount::Dropped(admin.delete_domains(domains).await?)
+            };
             let report = DropReport {
-                dropped,
+                count,
                 domains: hits
                     .into_iter()
                     .map(|(domain, entries)| DroppedDomain { domain, entries })
@@ -251,6 +305,15 @@ fn confirm_clear(entries: usize, location: &str) -> Result<bool> {
 }
 
 #[derive(Debug, Clone, Serialize)]
+struct PrunePreview {
+    would_delete: usize,
+    would_retain: usize,
+    ttl_seconds: u64,
+    /// Describes the deletion policy, even if no baseline exists.
+    include_baselines: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct PruneReport {
     pruned: usize,
     remaining: usize,
@@ -263,9 +326,17 @@ struct DroppedDomain {
     entries: usize,
 }
 
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DropCount {
+    Dropped(usize),
+    WouldDelete(usize),
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct DropReport {
-    dropped: usize,
+    #[serde(flatten)]
+    count: DropCount,
     domains: Vec<DroppedDomain>,
     /// Patterns that matched no cached domain — almost always a typo.
     unmatched: Vec<String>,
@@ -401,8 +472,14 @@ fn render_prune(report: &PruneReport, expected: usize) -> String {
 }
 
 fn write_drop(out: &mut dyn Write, report: &DropReport) -> io::Result<()> {
-    if report.dropped == 0 {
+    let (verb, count) = match report.count {
+        DropCount::Dropped(n) => ("Dropped", n),
+        DropCount::WouldDelete(n) => ("Would delete", n),
+    };
+    if matches!(report.count, DropCount::Dropped(0)) {
         writeln!(out, "No cached entry matched; nothing was deleted.")?;
+    } else if count == 0 {
+        writeln!(out, "Would delete 0 entries.")?;
     } else {
         let dword = if report.domains.len() == 1 {
             "domain"
@@ -411,9 +488,9 @@ fn write_drop(out: &mut dyn Write, report: &DropReport) -> io::Result<()> {
         };
         writeln!(
             out,
-            "Dropped {} {} across {} {dword}:",
-            HumanCount(report.dropped as u64),
-            entries_noun(report.dropped),
+            "{verb} {} {} across {} {dword}:",
+            HumanCount(count as u64),
+            entries_noun(count),
             report.domains.len()
         )?;
         let width = report
@@ -611,11 +688,18 @@ mod tests {
             action(&["cache", "list", "--domain", "*.example.com"]),
             CacheAction::List { domain: Some(d) } if d == "*.example.com"
         ));
-        assert!(matches!(action(&["cache", "prune"]), CacheAction::Prune));
+        assert!(matches!(
+            action(&["cache", "prune"]),
+            CacheAction::Prune { dry_run: false }
+        ));
         assert!(matches!(
             action(&["cache", "drop", "a.test", "b.test"]),
-            CacheAction::Drop { domains } if domains == ["a.test", "b.test"]
+            CacheAction::Drop { domains, dry_run: false } if domains == ["a.test", "b.test"]
         ));
+        assert!(action(&["cache", "prune", "--dry-run"]).inspect_only());
+        assert!(action(&["cache", "drop", "--dry-run", "a.test"]).inspect_only());
+        assert!(Args::try_parse_from(["urx", "cache", "drop", "--dry-run"]).is_err());
+        assert!(Args::try_parse_from(["urx", "cache", "clear", "--dry-run"]).is_err());
         assert!(matches!(
             action(&["cache", "clear"]),
             CacheAction::Clear { yes: false }
@@ -747,7 +831,7 @@ mod tests {
     fn multi_line_reports_propagate_short_writes_on_every_line() {
         let rows = summarize_domains(&[entry("example.test", 1, 7200)], 60, None);
         let report = DropReport {
-            dropped: 1,
+            count: DropCount::Dropped(1),
             domains: vec![DroppedDomain {
                 domain: "example.test".into(),
                 entries: 1,
@@ -810,7 +894,7 @@ mod tests {
     fn drop_names_the_patterns_that_matched_nothing() {
         // A typo'd domain otherwise looks exactly like a successful no-op.
         let out = render_drop(&DropReport {
-            dropped: 2,
+            count: DropCount::Dropped(2),
             domains: vec![DroppedDomain {
                 domain: "example.com".to_string(),
                 entries: 2,
@@ -825,7 +909,7 @@ mod tests {
         );
 
         let out = render_drop(&DropReport {
-            dropped: 0,
+            count: DropCount::Dropped(0),
             domains: vec![],
             unmatched: vec!["nope.test".to_string()],
         });

@@ -120,8 +120,8 @@ With `--no-cache`, `--incremental` has no baseline and is ignored: every URL is 
 |---------|--------------|
 | `urx cache stats` | Entries, domains, URLs, age span, size (database file for SQLite, stored bytes for Redis), expired count |
 | `urx cache list [--domain PAT]` | Per-domain entry and URL counts, last scan time, TTL remaining |
-| `urx cache prune` | Delete only what `--cache-ttl` has expired |
-| `urx cache drop <DOMAIN>...` | Delete every entry for the given domains |
+| `urx cache prune [--dry-run]` | Preview or delete expired entries, including incremental baselines |
+| `urx cache drop <DOMAIN>... [--dry-run]` | Preview or delete every entry for the given domains |
 | `urx cache clear [-y\|--yes]` | Delete everything, confirming first |
 
 ```console
@@ -152,6 +152,10 @@ urx cache list
 # one program's hosts
 urx cache list --domain '*.example.com'
 
+# preview deletions without changing the cache
+urx cache prune --dry-run --cache-ttl 86400
+urx cache drop '*.example.com' api.example.com --dry-run -f json
+
 # rescan one target from scratch, keep the rest
 urx cache drop example.com
 
@@ -166,6 +170,13 @@ urx cache stats --cache-type redis --redis-url redis://cache-server:6379
 ```
 
 Domain patterns: `list --domain` and `drop` match case-insensitively and exactly, unless the pattern contains `*` (any run of characters). `*.example.com` matches subdomains only, `example.*` any TLD, `*example*` any domain containing the text. So `drop example.com` does not touch `notexample.com`.
+
+Both previews report `would_delete` in JSON. Prune also reports
+`would_retain`, `ttl_seconds` and `include_baselines`. The last field means
+expired incremental baselines are eligible for deletion, even if none exist.
+Drop lists matching domains and unmatched patterns, counting each entry only
+once when patterns overlap. The counts can change if entries expire or another
+process updates the cache between preview and deletion.
 
 JSON output: `-f json` switches every subcommand to JSON (`-f jsonl` prints the same document; other `-f` values print plain text).
 

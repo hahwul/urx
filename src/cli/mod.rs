@@ -33,6 +33,11 @@ pub struct Args {
     #[clap(long, action = clap::ArgAction::Append, num_args = 1.., value_parser)]
     pub files: Vec<PathBuf>,
 
+    /// Process --files without network access. Reject HTTP checks, extraction
+    /// and active webhooks, including those enabled by configuration.
+    #[clap(long, help_heading = "Input Options")]
+    pub offline: bool,
+
     /// File(s) containing newline-separated domains to scan. Repeatable;
     /// merged with positional DOMAINS (stdin is read only when they name no
     /// domains at all). Blank lines and `#` comments are ignored.
@@ -44,6 +49,11 @@ pub struct Args {
     /// Output file to write results
     #[clap(short, long, value_parser)]
     pub output: Option<PathBuf>,
+
+    /// Create a new --output file, failing if it already exists.
+    /// Cannot be combined with --output-dir.
+    #[clap(long, help_heading = "Output Options")]
+    pub no_clobber: bool,
 
     /// Write one file per URL host into this directory (e.g. `example.com.json`,
     /// `www.example.com.json`).

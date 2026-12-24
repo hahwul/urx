@@ -286,6 +286,65 @@ pub fn build_meta_filter(args: &Args) -> Result<MetaFilter> {
     Ok(filter)
 }
 
+/// The first option that would issue HTTP requests after reading the input.
+fn network_tester_flag(args: &Args) -> Option<&'static str> {
+    [
+        (
+            should_check_status(args),
+            "--check-status / --include-status / --exclude-status / --check-title",
+        ),
+        (args.extract_links, "--extract-links"),
+        (args.extract_js_endpoints, "--extract-js-endpoints"),
+        (args.archive_body, "--archive-body"),
+        (args.expand_specs, "--expand-specs"),
+    ]
+    .into_iter()
+    .find_map(|(on, flag)| on.then_some(flag))
+}
+
+/// Check effective settings before cache dispatch (which can connect to Redis)
+/// or any input and output files are opened.
+pub fn validate_file_options(args: &Args) -> Result<()> {
+    if args.offline {
+        anyhow::ensure!(
+            args.command.is_none(),
+            "--offline cannot be used with cache commands"
+        );
+        anyhow::ensure!(!args.files.is_empty(), "--offline requires --files");
+        if let Some(flag) = network_tester_flag(args) {
+            anyhow::bail!("--offline cannot be combined with {flag}");
+        }
+        anyhow::ensure!(
+            args.notify.is_empty() || args.notify_on == crate::notify::NotifyOn::Never,
+            "--offline cannot send notifications. Use --notify-on never to disable configured webhooks"
+        );
+    }
+    if args.no_clobber {
+        anyhow::ensure!(
+            args.output_dir.is_none(),
+            "--no-clobber cannot be combined with --output-dir"
+        );
+        let path = args
+            .output
+            .as_deref()
+            .context("--no-clobber requires --output")?;
+        // Reject an occupied path before a run can advance a cache baseline.
+        // The writer still uses create_new to handle a concurrent creator.
+        match path.symlink_metadata() {
+            Ok(_) => anyhow::bail!(
+                "--no-clobber: output file already exists: {}",
+                path.display()
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("Failed to check output file: {}", path.display()))
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Reject a `--scope-file` or `--meta-*` value urx cannot honour, before the
 /// scan starts.
 ///
@@ -328,18 +387,7 @@ pub fn validate_result_filters(args: &Args) -> Result<()> {
     ]
     .into_iter()
     .find_map(|(on, flag)| on.then_some(flag));
-    let tester = [
-        (
-            should_check_status(args),
-            "--check-status / --include-status / --exclude-status / --check-title",
-        ),
-        (args.extract_links, "--extract-links"),
-        (args.extract_js_endpoints, "--extract-js-endpoints"),
-        (args.archive_body, "--archive-body"),
-        (args.expand_specs, "--expand-specs"),
-    ]
-    .into_iter()
-    .find_map(|(on, flag)| on.then_some(flag));
+    let tester = network_tester_flag(args);
     if let (Some(view), Some(tester)) = (view, tester) {
         anyhow::bail!(
             "{view} cannot be combined with {tester}: the view rewrites URLs before they would be requested"
@@ -809,10 +857,7 @@ pub fn build_stream_sink(
     }
 
     let writer: Box<dyn std::io::Write + Send> = match &args.output {
-        Some(path) => Box::new(std::io::BufWriter::new(
-            std::fs::File::create(path)
-                .with_context(|| format!("Failed to create output file: {}", path.display()))?,
-        )),
+        Some(path) => Box::new(output::create_output_file(path, args.no_clobber)?),
         None => Box::new(std::io::BufWriter::new(std::io::stdout())),
     };
 
@@ -1315,6 +1360,24 @@ mod tests {
                 "{format} should stream"
             );
         }
+    }
+
+    #[test]
+    fn stream_no_clobber_creates_once_and_preserves_existing_output() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("stream.csv");
+        let mut args = Args::parse_from(["urx", "--stream", "--no-clobber", "-f", "csv"]);
+        args.output = Some(path.clone());
+        let domains = vec!["example.com".to_string()];
+        build_stream_sink(&args, &domains)?.unwrap().finish()?;
+        assert!(!std::fs::read(&path)?.is_empty());
+        std::fs::write(&path, b"original")?;
+        let Err(err) = build_stream_sink(&args, &domains) else {
+            panic!("streaming must refuse to overwrite the file");
+        };
+        assert!(err.to_string().contains("--no-clobber"), "{err:#}");
+        assert_eq!(std::fs::read(path)?, b"original");
+        Ok(())
     }
 
     #[test]

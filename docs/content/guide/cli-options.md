@@ -29,10 +29,12 @@ Options:
 
 Input Options:
       --files <FILES>...     Read URLs directly from files (supports WARC, URLTeam compressed, and text files)
+      --offline              Require --files and reject network requests and active webhooks
       --domain-list <PATH>   File of newline-separated domains to scan (repeatable; merged with positional DOMAINS; stdin is read only when they name no domains; `#` comments allowed) [alias: --dL]
 
 Output Options:
   -o, --output <OUTPUT>          Output file to write results
+      --no-clobber               Fail if the single --output file exists (incompatible with --output-dir)
       --output-dir <PATH>        Write one file per URL host into this directory; extension matches --format. Coexists with --output / stdout. [alias: --oD]
   -f, --format <FORMAT>          Output format: "plain", "json", "jsonl", "csv", "wordlist" (case-insensitive; anything else is a usage error) [default: plain]
       --merge-endpoint           Merge endpoints with the same path and merge URL parameters
@@ -500,6 +502,30 @@ over 1 MiB are skipped. Hitting a cap prints a warning.
 urx --files urls.txt --check-status --include-status 200
 urx --files crawl.warc.gz --scope-file scope.txt -f jsonl
 ```
+
+### Local processing without network requests
+
+Use `--offline` when the URLs in a file must stay local.
+
+```bash
+urx --offline --files urls.txt -f jsonl -o results.jsonl --no-clobber
+```
+
+`--offline` requires `--files` and rejects cache commands, HTTP status or title
+checks, live status filters, link and script extraction, archive replay, spec
+expansion and active webhooks. The check runs after loading configuration
+and environment variables, before reading the URL files or opening output.
+If your environment sets `URX_NOTIFY_URL`, pass `--notify-on never` to keep
+that configuration and disable delivery for this run.
+
+### Protecting existing output
+
+By default, `-o` replaces the destination. Add `--no-clobber` to require a
+new file. This also works with a configured output path and with streamed
+output. An occupied path fails before processing starts. If another process
+creates the file during the run, urx refuses to overwrite it at write time.
+The option requires a single `--output` and rejects `--output-dir`. Use
+`-o` directly because shell redirection can truncate a file before urx starts.
 
 ## Shell Completions and the Man Page
 
