@@ -515,6 +515,7 @@ urx --offline --files urls.txt -f jsonl -o results.jsonl --no-clobber
 checks, live status filters, link and script extraction, archive replay, spec
 expansion and active webhooks. The check runs after loading configuration
 and environment variables, before reading the URL files or opening output.
+Offline processing skips HTTP header parsing.
 If your environment sets `URX_NOTIFY_URL`, pass `--notify-on never` to keep
 that configuration and disable delivery for this run.
 
@@ -522,7 +523,9 @@ that configuration and disable delivery for this run.
 
 By default, `-o` replaces the destination. Add `--no-clobber` to require a
 new file. This also works with a configured output path and with streamed
-output. An occupied path fails before processing starts. If another process
+output. An occupied path fails before processing starts. Choose a path separate
+from the active SQLite database and the archive directory's `index.jsonl`.
+If another process
 creates the file during the run, urx refuses to overwrite it at write time.
 The option requires a single `--output` and rejects `--output-dir`. Use
 `-o` directly because shell redirection can truncate a file before urx starts.

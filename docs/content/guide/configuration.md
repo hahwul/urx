@@ -255,8 +255,8 @@ These flags have no config key. Setting them in the file only produces the "unre
 
 - display: `--silent`, `--verbose`, `--no-progress`, `--no-color`, `--show-sources`, `--show-meta`, `--stats`
 - host validation: `--strict` / `--no-strict`
-- input: `--files`, `--domain-list`
-- output: `--output-dir`, `--normalize-url`, and the views `--params`, `--params-by-endpoint`, `--fuzz-placeholder`
+- input: `--files`, `--domain-list`, `--offline`
+- output: `--output-dir`, `--no-clobber`, `--normalize-url`, and the views `--params`, `--params-by-endpoint`, `--fuzz-placeholder`
 - providers: `--all-providers`, `--exclude-providers`
 - network: `--rate-limit-by`, `--max-time`
 - testing: `--check-title`
@@ -273,7 +273,7 @@ the progress bar, use `--no-progress`.
 | Linux / macOS | `$HOME/.config/urx/config.toml` |
 | Windows | `%APPDATA%\urx\config.toml` |
 
-`$XDG_CONFIG_HOME` is not read. If the file is missing, urx creates the directory and an empty `config.toml` on first run. Override with `-c` / `--config`.
+`$XDG_CONFIG_HOME` is not read. If the file is missing, urx creates the directory and an empty `config.toml` on first run. Read-only cache commands (`stats`, `list` and deletion previews) skip this step. Override with `-c` / `--config`.
 
 ### Provider Config File
 

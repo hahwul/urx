@@ -387,8 +387,14 @@ async fn run(mut args: Args, provided: CliProvided, started: std::time::Instant)
         return cache::run_command(&args, command).await;
     }
 
-    let network_settings = NetworkSettings::from_args(&args)?;
-    if !args.offline && !network_settings.headers.is_empty() {
+    // Offline runs never use HTTP settings. Parsing a malformed header here
+    // could print its contents even though no request will be sent.
+    let network_settings = if args.offline {
+        NetworkSettings::default()
+    } else {
+        NetworkSettings::from_args(&args)?
+    };
+    if !network_settings.headers.is_empty() {
         // Confirming the headers took effect is the whole reason a user runs
         // with -v after adding one, and where they go is the part that
         // surprises people.

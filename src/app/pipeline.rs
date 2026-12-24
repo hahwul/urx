@@ -6,6 +6,7 @@
 //! built by shared constructors here rather than assembled at each call site.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -286,13 +287,24 @@ pub fn build_meta_filter(args: &Args) -> Result<MetaFilter> {
     Ok(filter)
 }
 
+/// Status filters and titles also enable the status request.
+fn status_request_flag(args: &Args) -> Option<&'static str> {
+    [
+        (args.check_status, "--check-status"),
+        (!args.include_status.is_empty(), "--include-status"),
+        (!args.exclude_status.is_empty(), "--exclude-status"),
+        (args.check_title, "--check-title"),
+    ]
+    .into_iter()
+    .find_map(|(on, flag)| on.then_some(flag))
+}
+
 /// The first option that would issue HTTP requests after reading the input.
 fn network_tester_flag(args: &Args) -> Option<&'static str> {
+    if let Some(flag) = status_request_flag(args) {
+        return Some(flag);
+    }
     [
-        (
-            should_check_status(args),
-            "--check-status / --include-status / --exclude-status / --check-title",
-        ),
         (args.extract_links, "--extract-links"),
         (args.extract_js_endpoints, "--extract-js-endpoints"),
         (args.archive_body, "--archive-body"),
@@ -320,28 +332,94 @@ pub fn validate_file_options(args: &Args) -> Result<()> {
         );
     }
     if args.no_clobber {
-        anyhow::ensure!(
-            args.output_dir.is_none(),
-            "--no-clobber cannot be combined with --output-dir"
-        );
-        let path = args
-            .output
-            .as_deref()
-            .context("--no-clobber requires --output")?;
-        // Reject an occupied path before a run can advance a cache baseline.
-        // The writer still uses create_new to handle a concurrent creator.
-        match path.symlink_metadata() {
-            Ok(_) => anyhow::bail!(
-                "--no-clobber: output file already exists: {}",
-                path.display()
-            ),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(e)
-                    .with_context(|| format!("Failed to check output file: {}", path.display()))
-            }
+        validate_new_output(args)?;
+    }
+    Ok(())
+}
+
+/// Resolve existing parent directories (including symlinks) while keeping the
+/// names of files and directories that this run would create.
+fn prospective_path(path: &Path) -> Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    for parent in path.ancestors().skip(1) {
+        if let Ok(base) = parent.canonicalize() {
+            return Ok(base.join(path.strip_prefix(parent)?));
         }
     }
+    Ok(path)
+}
+
+fn validate_new_output(args: &Args) -> Result<()> {
+    anyhow::ensure!(
+        args.command.is_none(),
+        "--no-clobber cannot be used with cache commands"
+    );
+    anyhow::ensure!(
+        args.output_dir.is_none(),
+        "--no-clobber cannot be combined with --output-dir"
+    );
+    let path = args
+        .output
+        .as_deref()
+        .context("--no-clobber requires --output")?;
+    // Path::file_name alone ignores trailing separators and "/.".
+    anyhow::ensure!(
+        path.file_name().is_some_and(|name| path
+            .as_os_str()
+            .as_encoded_bytes()
+            .ends_with(name.as_encoded_bytes())),
+        "--no-clobber requires a file name: {}",
+        path.display()
+    );
+    // Reject an occupied path before a run can advance a cache baseline.
+    // The writer still uses create_new to handle a concurrent creator.
+    match path.symlink_metadata() {
+        Ok(_) => anyhow::bail!(
+            "--no-clobber: output file already exists: {}",
+            path.display()
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(e)
+                .with_context(|| format!("Failed to check output file: {}", path.display()))
+        }
+    }
+    // A missing destination can still be claimed by this run's other writers.
+    // It must not be a file or directory they will create before batch output.
+    let output = prospective_path(path)?;
+    let parent = output
+        .parent()
+        .context("--no-clobber requires a file path")?;
+    let mut has_parent = parent.is_dir();
+    let mut check_writer = |other: &Path, name: &str| -> Result<()> {
+        let other = prospective_path(other)?;
+        anyhow::ensure!(
+            !other.starts_with(&output),
+            "--no-clobber: --output conflicts with {name}"
+        );
+        // A cache or archive writer may create the output directory first.
+        has_parent |= other.parent().is_some_and(|dir| dir.starts_with(parent));
+        Ok(())
+    };
+    if let Some(dir) = &args.archive_body_dir {
+        check_writer(&dir.join(BodyArchive::INDEX_FILE), "--archive-body-dir")?;
+    }
+    if args.files.is_empty()
+        && !args.stream
+        && !args.no_cache
+        && args.cache_type == crate::cache::CacheType::Sqlite
+    {
+        let db = args
+            .cache_path
+            .clone()
+            .unwrap_or_else(crate::cache::default_sqlite_path);
+        check_writer(&db, "the SQLite cache path")?;
+    }
+    anyhow::ensure!(
+        has_parent,
+        "--no-clobber: output directory does not exist: {}",
+        parent.display()
+    );
     Ok(())
 }
 
@@ -856,6 +934,9 @@ pub fn build_stream_sink(
         return Ok(None);
     }
 
+    // A scope file can change after validation. Finish fallible setup before
+    // creating the file so a failed attempt does not block a protected retry.
+    let filter = build_url_filter(args)?;
     let writer: Box<dyn std::io::Write + Send> = match &args.output {
         Some(path) => Box::new(output::create_output_file(path, args.no_clobber)?),
         None => Box::new(std::io::BufWriter::new(std::io::stdout())),
@@ -865,7 +946,7 @@ pub fn build_stream_sink(
     // File output therefore needs no change to the process-wide color setting.
 
     Ok(Some(Arc::new(output::StreamSink::new(
-        build_url_filter(args)?,
+        filter,
         build_url_transformer(args),
         // Host validation mirrors the batch path, and returns `None` when
         // there is nothing to enforce — no target, or `--no-strict` with no
@@ -911,12 +992,7 @@ pub fn build_extracted_link_filter(
 /// True when URLs must be re-requested after collection — either because the
 /// user asked for statuses or because a status filter needs them.
 pub fn should_check_status(args: &Args) -> bool {
-    args.check_status
-        || !args.include_status.is_empty()
-        || !args.exclude_status.is_empty()
-        // --check-title has nothing to attach a title to without the request
-        // the status checker already makes, so it turns that pass on.
-        || args.check_title
+    status_request_flag(args).is_some()
 }
 
 /// The inventory view the flags select, or [`ParamView::None`]. The three flags
@@ -1360,6 +1436,18 @@ mod tests {
                 "{format} should stream"
             );
         }
+    }
+
+    #[test]
+    fn failed_stream_setup_does_not_claim_the_output_path() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("output.txt");
+        let mut args = Args::parse_from(["urx", "--stream", "--no-clobber"]);
+        args.output = Some(path.clone());
+        args.scope_file.push(temp.path().join("missing.txt"));
+        assert!(build_stream_sink(&args, &[]).is_err());
+        assert!(!path.exists());
+        Ok(())
     }
 
     #[test]
