@@ -7,7 +7,7 @@ use rusqlite::{
 use std::path::{Path, PathBuf};
 use tokio::task;
 
-use super::admin::{domain_matches, is_expired, CacheAdmin, EntryMeta, Report, UrlCount};
+use super::admin::{domain_matches, ttl_remaining_at, CacheAdmin, EntryMeta, Report, UrlCount};
 use super::types::{CacheBackend, CacheEntry, CacheKey};
 
 /// SQLite-based cache implementation
@@ -440,7 +440,12 @@ impl CacheAdmin for SqliteCache {
         .await?)
     }
 
-    async fn delete_expired(&self, ttl_seconds: u64, keep_baselines: bool) -> Result<usize> {
+    async fn delete_expired_at(
+        &self,
+        ttl_seconds: u64,
+        keep_baselines: bool,
+        now: DateTime<Utc>,
+    ) -> Result<usize> {
         // Selected and tested in Rust rather than compared as SQL strings, so
         // the sweep uses exactly the expiry rule `CacheEntry::is_expired` uses
         // — including its clock-skew guard — and a row stored in some other
@@ -458,7 +463,9 @@ impl CacheAdmin for SqliteCache {
                     .into_iter()
                     .filter_map(|(id, ts)| {
                         let ts = ts.parse::<DateTime<Utc>>().ok()?;
-                        is_expired(ts, ttl_seconds).then_some(id)
+                        ttl_remaining_at(ts, ttl_seconds, now)
+                            .is_none()
+                            .then_some(id)
                     })
                     .collect())
             })
@@ -767,6 +774,19 @@ mod tests {
         assert_eq!(cache.delete_expired(3600, false).await?, 0);
         assert_eq!(cache.delete_domains(&["example.com".to_string()]).await?, 0);
         assert_eq!(cache.clear().await?, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn prune_uses_the_inspection_time_even_if_deletion_runs_later() -> Result<()> {
+        let dir = tempdir()?;
+        let cache = admin_cache(&dir).await?;
+        seed(&cache, "boundary.test", "a", 1, 7200).await?;
+        let timestamp = cache.entries().await?[0].timestamp;
+        let expiry = timestamp + chrono::Duration::seconds(3600);
+        let before = expiry - chrono::Duration::milliseconds(1);
+        assert_eq!(cache.delete_expired_at(3600, false, before).await?, 0);
+        assert_eq!(cache.delete_expired_at(3600, false, expiry).await?, 1);
         Ok(())
     }
 

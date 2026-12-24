@@ -192,9 +192,10 @@ pub async fn run(args: &Args, action: &CacheAction, admin: &impl CacheAdmin) -> 
         }
 
         CacheAction::Prune { dry_run } => {
+            let now = chrono::Utc::now();
             let before = admin
                 .inspect(EntryCounts {
-                    expiry: Some((ttl, chrono::Utc::now())),
+                    expiry: Some((ttl, now)),
                     ..Default::default()
                 })
                 .await?;
@@ -217,7 +218,7 @@ pub async fn run(args: &Args, action: &CacheAction, admin: &impl CacheAdmin) -> 
                     writeln!(out, "Pruning includes expired --incremental baselines.")
                 });
             }
-            let pruned = admin.delete_expired(ttl, false).await?;
+            let pruned = admin.delete_expired_at(ttl, false, now).await?;
             let report = PruneReport {
                 pruned,
                 remaining: before.entries.saturating_sub(pruned),

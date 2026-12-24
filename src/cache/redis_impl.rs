@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
-use super::admin::{domain_matches, is_expired, CacheAdmin, EntryMeta, Report, UrlCount};
+use super::admin::{domain_matches, ttl_remaining_at, CacheAdmin, EntryMeta, Report, UrlCount};
 use super::types::{CacheBackend, CacheEntry, CacheKey};
 
 /// Validate the full cache entry while counting strings in place.
@@ -302,13 +302,19 @@ impl CacheAdmin for RedisCache {
         Ok(Some(total))
     }
 
-    async fn delete_expired(&self, ttl_seconds: u64, keep_baselines: bool) -> Result<usize> {
+    async fn delete_expired_at(
+        &self,
+        ttl_seconds: u64,
+        keep_baselines: bool,
+        now: DateTime<Utc>,
+    ) -> Result<usize> {
         let expired: Vec<String> = self
             .entries_with_keys()
             .await?
             .into_iter()
             .filter(|(_, entry, baseline)| {
-                !(keep_baselines && *baseline) && is_expired(entry.timestamp, ttl_seconds)
+                !(keep_baselines && *baseline)
+                    && ttl_remaining_at(entry.timestamp, ttl_seconds, now).is_none()
             })
             .map(|(meta_key, _, _)| meta_key)
             .collect();

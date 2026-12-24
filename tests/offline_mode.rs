@@ -53,7 +53,7 @@ fn offline_rejects_http_options_before_reading_input_or_writing_output() -> anyh
         assert!(!result.status.success());
         let error = String::from_utf8(result.stderr)?;
         assert!(
-            error.contains("--offline") && error.contains(conflict),
+            error.contains("--offline") && error.trim_end().ends_with(conflict),
             "{error}"
         );
         assert!(!error.contains("missing.txt"), "{error}");
@@ -108,6 +108,27 @@ fn offline_blocks_configured_webhooks_unless_explicitly_disabled() -> anyhow::Re
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
+    );
+    Ok(())
+}
+
+#[test]
+fn offline_ignores_unused_http_headers_and_does_not_echo_them() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("urls.txt"), "https://example.org/a\n")?;
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[network]\nheader = ['private-test-value']\n",
+    )?;
+    let output = urx(dir.path())
+        .args(["-c", "config.toml", "--files", "urls.txt", "-v"])
+        .output()?;
+    let error = String::from_utf8(output.stderr)?;
+    assert!(!error.contains("private-test-value"));
+    assert!(output.status.success(), "{error}");
+    assert_eq!(
+        String::from_utf8(output.stdout)?.trim(),
+        "https://example.org/a"
     );
     Ok(())
 }

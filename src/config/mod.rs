@@ -441,7 +441,20 @@ impl Config {
             return Self::from_file(path);
         }
 
-        if let Some(default_path) = Self::default_path() {
+        // Inspection, including a deletion preview, must not initialize a
+        // user's home directory. Still honor an existing default config.
+        let inspect = matches!(&args.command, Some(crate::cache::Command::Cache { action }) if action.inspect_only());
+        if inspect {
+            if let Some(dir) = urx_config_dir() {
+                let path = dir.join("config.toml");
+                if path
+                    .try_exists()
+                    .with_context(|| format!("Failed to check {}", path.display()))?
+                {
+                    return Self::from_file(path);
+                }
+            }
+        } else if let Some(default_path) = Self::default_path() {
             return Self::from_file(default_path);
         }
 
