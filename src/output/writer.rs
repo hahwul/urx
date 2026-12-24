@@ -16,7 +16,7 @@ use super::{Format, UrlData};
 /// also avoids re-locking stdout for every URL.
 fn write_stdout(f: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) -> Result<()> {
     let stdout = std::io::stdout();
-    let mut handle = stdout.lock();
+    let mut handle = BufWriter::new(stdout.lock());
     finish_stdout_write(f(&mut handle).and_then(|()| handle.flush()))
 }
 
@@ -54,8 +54,19 @@ impl Format {
             Format::Csv => {
                 let layout = super::formatter::CsvLayout::for_rows(rows.clone());
                 out.write_all(super::formatter::csv_header(&layout).as_bytes())?;
+                let mut line = String::new();
                 for url_data in rows {
-                    out.write_all(super::formatter::csv_row(url_data, &layout).as_bytes())?;
+                    line.clear();
+                    super::formatter::append_csv_row(&mut line, url_data, &layout);
+                    out.write_all(line.as_bytes())?;
+                }
+            }
+            Format::Plain => {
+                let mut line = String::new();
+                for url_data in rows {
+                    line.clear();
+                    super::formatter::append_plain_line(&mut line, url_data, color);
+                    out.write_all(line.as_bytes())?;
                 }
             }
             Format::Wordlist => {
@@ -65,15 +76,17 @@ impl Format {
                     out.write_all(b"\n")?;
                 }
             }
-            _ => {
+            Format::Json | Format::Jsonl => {
                 if self == Format::Json {
                     out.write_all(b"[")?;
                 }
                 for (i, url_data) in rows.enumerate() {
-                    out.write_all(
-                        self.format_with_color(url_data, i == urls.len() - 1, color)
-                            .as_bytes(),
-                    )?;
+                    serde_json::to_writer(&mut *out, url_data)?;
+                    out.write_all(if self == Format::Json && i + 1 < urls.len() {
+                        b","
+                    } else {
+                        b"\n"
+                    })?;
                 }
                 // The trailing newline ends an interactive run on its own line
                 // and makes the file a proper text file.

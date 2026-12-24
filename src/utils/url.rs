@@ -94,13 +94,16 @@ impl UrlTransformer {
     /// Returns `None` when the selected view has no value, such as
     /// `--show-only-param` on a URL without a query.
     pub fn transform_one(&self, url: &str) -> Option<String> {
-        let normalized = if self.normalize_url {
-            self.normalize_one(url)
-        } else {
-            url.to_string()
-        };
-
-        if self.show_only_host || self.show_only_path || self.show_only_param {
+        let parts_only = self.show_only_host || self.show_only_path || self.show_only_param;
+        if !self.normalize_url {
+            return if parts_only {
+                self.extract_parts_one(url)
+            } else {
+                Some(url.to_string())
+            };
+        }
+        let normalized = self.normalize_one(url);
+        if parts_only {
             self.extract_parts_one(&normalized)
         } else {
             Some(normalized)
@@ -112,10 +115,10 @@ impl UrlTransformer {
     fn normalize_one(&self, url_str: &str) -> String {
         match Url::parse(url_str) {
             Ok(mut url) => {
-                let path = url.path().to_string();
-                if path.len() > 1 {
-                    if let Some(normalized_path) = path.strip_suffix('/') {
-                        url.set_path(normalized_path);
+                if url.path().len() > 1 {
+                    if let Some(path) = url.path().strip_suffix('/') {
+                        let path = path.to_string();
+                        url.set_path(&path);
                     }
                 }
 
@@ -124,11 +127,15 @@ impl UrlTransformer {
                 // reordering: a bare `?foo` is not rewritten to `?foo=`, and a
                 // literal '+' is not turned into '%20' (query_pairs() decodes
                 // both, which silently mutates the URL the archive recorded).
-                let sorted_query: Option<String> = url.query().map(|query| {
-                    let mut pairs: Vec<&str> = query.split('&').filter(|s| !s.is_empty()).collect();
-                    pairs.sort_unstable();
-                    pairs.join("&")
-                });
+                let sorted_query: Option<String> = url
+                    .query()
+                    .filter(|query| !query_is_sorted(query))
+                    .map(|query| {
+                        let mut pairs: Vec<&str> =
+                            query.split('&').filter(|s| !s.is_empty()).collect();
+                        pairs.sort_unstable();
+                        pairs.join("&")
+                    });
                 if let Some(query) = sorted_query {
                     url.set_query(None);
                     if !query.is_empty() {
@@ -136,19 +143,19 @@ impl UrlTransformer {
                     }
                 }
 
-                url.to_string()
+                url.into()
             }
             Err(_) => url_str.to_string(),
         }
     }
 
-    fn normalize_urls(&self, urls: Vec<String>) -> Vec<String> {
-        let mut normalized_urls: Vec<String> = urls.iter().map(|u| self.normalize_one(u)).collect();
-
-        normalized_urls.sort();
-        normalized_urls.dedup();
-
-        normalized_urls
+    fn normalize_urls(&self, mut urls: Vec<String>) -> Vec<String> {
+        for url in &mut urls {
+            *url = self.normalize_one(url);
+        }
+        urls.sort_unstable();
+        urls.dedup();
+        urls
     }
 
     fn merge_endpoints(&self, urls: Vec<String>) -> Vec<String> {
@@ -254,17 +261,36 @@ impl UrlTransformer {
         }
     }
 
-    fn extract_url_parts(&self, urls: Vec<String>) -> Vec<String> {
-        let mut extracted_parts: Vec<String> = urls
-            .iter()
-            .filter_map(|u| self.extract_parts_one(u))
-            .collect();
-
-        extracted_parts.sort();
-        extracted_parts.dedup();
-
-        extracted_parts
+    fn extract_url_parts(&self, mut urls: Vec<String>) -> Vec<String> {
+        urls.retain_mut(|url| {
+            if let Some(part) = self.extract_parts_one(url) {
+                *url = part;
+                true
+            } else {
+                false
+            }
+        });
+        if self.show_only_path {
+            // Canonical URL order supplies sorted runs of paths within each origin.
+            urls.sort();
+        } else {
+            urls.sort_unstable();
+        }
+        urls.dedup();
+        urls
     }
+}
+
+// Empty tokens must be removed even if the remaining pairs are already ordered.
+fn query_is_sorted(query: &str) -> bool {
+    let mut previous = None;
+    for pair in query.split('&') {
+        if pair.is_empty() || previous.is_some_and(|p| p > pair) {
+            return false;
+        }
+        previous = Some(pair);
+    }
+    true
 }
 
 /// Written in place of a path segment that looks like a variable identifier.

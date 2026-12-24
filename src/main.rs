@@ -344,22 +344,10 @@ fn write_output(args: &Args, final_urls: &[output::UrlData]) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    let runtime = tokio::runtime::Runtime::new()?;
-    let result = runtime.block_on(run());
-    // A streamed write can stay parked on a pipe nobody reads (`| (sleep 3600)`).
-    // Dropping the runtime would wait for that thread forever, so give it a
-    // moment and let process exit reap it.
-    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
-    result
-}
-
-async fn run() -> Result<()> {
     let started = std::time::Instant::now();
-    let (mut args, provided) = cli::parse_args();
+    let (args, provided) = cli::parse_args();
 
-    // Short-circuits: emit the requested artifact and exit without touching the
-    // config layers, the network, or the domain list — these flags are useful
-    // on their own, with no target named.
+    // Standalone artifacts and clap exits need no async runtime or worker threads.
     if let Some(shell) = args.completions {
         return app::shell::write_stdout(&app::shell::completion_script(shell));
     }
@@ -367,6 +355,15 @@ async fn run() -> Result<()> {
         return app::shell::write_stdout(&app::shell::man_page()?);
     }
 
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = runtime.block_on(run(args, provided, started));
+    // A streamed write can stay parked on a pipe nobody reads.
+    // Bound shutdown so process exit can reap a blocked writer.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+    result
+}
+
+async fn run(mut args: Args, provided: CliProvided, started: std::time::Instant) -> Result<()> {
     apply_config_layers(&mut args, &provided)?;
 
     configure_colors(&args);

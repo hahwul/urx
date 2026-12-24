@@ -40,9 +40,9 @@ pub(super) fn clean_field(value: &str) -> Option<String> {
 /// MIME type — compares these as plain strings, which is only correct while
 /// every value has the same width and alphabet.
 pub(super) fn clean_timestamp(value: &str) -> Option<String> {
-    let value = clean_field(value)?;
+    let value = value.trim();
     if value.len() == 14 && value.bytes().all(|b| b.is_ascii_digit()) {
-        Some(value)
+        Some(value.to_string())
     } else {
         None
     }
@@ -187,7 +187,11 @@ impl CaptureMeta {
         }
         self.mime.merge(&other.mime);
         self.archive_status.merge(&other.archive_status);
-        self.digests.extend(other.digests.iter().cloned());
+        for digest in &other.digests {
+            if !self.digests.contains(digest) {
+                self.digests.insert(digest.clone());
+            }
+        }
         self.newest_digest.merge(&other.newest_digest);
     }
 
