@@ -115,7 +115,18 @@ pub trait CacheAdmin: Send + Sync {
 
     /// Delete entries older than `ttl_seconds`, sparing `--incremental`
     /// baselines when `keep_baselines` is set. Returns how many went.
-    async fn delete_expired(&self, ttl_seconds: u64, keep_baselines: bool) -> Result<usize>;
+    async fn delete_expired(&self, ttl_seconds: u64, keep_baselines: bool) -> Result<usize> {
+        self.delete_expired_at(ttl_seconds, keep_baselines, Utc::now())
+            .await
+    }
+
+    /// Use the same instant for counting and deleting, even on a long sweep.
+    async fn delete_expired_at(
+        &self,
+        ttl_seconds: u64,
+        keep_baselines: bool,
+        now: DateTime<Utc>,
+    ) -> Result<usize>;
 
     /// Delete every entry whose domain matches one of `patterns`
     /// (see [`domain_matches`]). Returns how many went.
@@ -154,7 +165,12 @@ impl CacheAdmin for MissingCache {
         Ok(Some(0))
     }
 
-    async fn delete_expired(&self, _ttl_seconds: u64, _keep_baselines: bool) -> Result<usize> {
+    async fn delete_expired_at(
+        &self,
+        _ttl_seconds: u64,
+        _keep_baselines: bool,
+        _now: DateTime<Utc>,
+    ) -> Result<usize> {
         Ok(0)
     }
 

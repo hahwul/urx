@@ -175,7 +175,8 @@ Both previews report `would_delete` in JSON. Prune also reports
 `would_retain`, `ttl_seconds` and `include_baselines`. The last field means
 expired incremental baselines are eligible for deletion, even if none exist.
 Drop lists matching domains and unmatched patterns, counting each entry only
-once when patterns overlap. The counts can change if entries expire or another
+once when patterns overlap. Each prune command checks expiry against one
+timestamp for the whole sweep. The counts can change if entries expire or another
 process updates the cache between preview and deletion.
 
 JSON output: `-f json` switches every subcommand to JSON (`-f jsonl` prints the same document; other `-f` values print plain text).

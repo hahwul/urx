@@ -452,3 +452,29 @@ async fn redis_drop_checks_the_payload_only_during_deletion() -> anyhow::Result<
     assert_eq!(report["domains"][0]["entries"], 1);
     Ok(())
 }
+
+#[test]
+fn previews_use_existing_settings_without_creating_default_files() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let preview = |args: &[&str]| -> anyhow::Result<serde_json::Value> {
+        let out = Command::new(env!("CARGO_BIN_EXE_urx"))
+            .env("HOME", home)
+            .env("APPDATA", home)
+            .current_dir(home)
+            .args(["cache", "-f", "json"])
+            .args(args)
+            .output()?;
+        anyhow::ensure!(out.status.success(), "{out:?}");
+        Ok(serde_json::from_slice(&out.stdout)?)
+    };
+    for args in [&["prune", "--dry-run"][..], &["drop", "*", "--dry-run"]] {
+        assert_eq!(preview(args)?["would_delete"], 0);
+        assert!(std::fs::read_dir(home)?.next().is_none());
+    }
+    let config_dir = home.join(if cfg!(windows) { "urx" } else { ".config/urx" });
+    std::fs::create_dir_all(&config_dir)?;
+    std::fs::write(config_dir.join("config.toml"), "[cache]\ncache_ttl = 42\n")?;
+    assert_eq!(preview(&["prune", "--dry-run"])?["ttl_seconds"], 42);
+    Ok(())
+}
