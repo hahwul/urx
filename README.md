@@ -104,10 +104,12 @@ Options:
 
 Input Options:
       --files <FILES>...        Read URLs directly from files (supports WARC, URLTeam compressed, and text files)
+      --offline                 Require --files and reject network requests and active webhooks
       --domain-list <PATH>      File of newline-separated domains to scan (repeatable; merged with positional DOMAINS; stdin is read only when they name no domains; `#` comments allowed) [alias: --dL]
 
 Output Options:
   -o, --output <OUTPUT>          Output file to write results
+      --no-clobber               Fail if the single --output file exists (incompatible with --output-dir)
       --output-dir <PATH>        Write one file per URL host into this directory (extension matches --format). Coexists with --output / stdout. [alias: --oD]
   -f, --format <FORMAT>          Output format: "plain", "json" (one array), "jsonl" (one JSON object per line), "csv", "wordlist" (path segments and parameter names, deduplicated and sorted); anything else is a usage error [default: plain]
       --stream           Write URLs as each provider reports them instead of once at the end (unsorted; bypasses cache; rejects options needing the full result set)
@@ -346,6 +348,7 @@ urx example.com --archive-body --archive-body-limit 200 --rate-limit 5
 urx example.com --archive-body --archive-body-dir ./corpus
 
 # files, network, streaming
+urx --offline --files urls.txt -o results.txt --no-clobber
 urx --files urls.txt --patterns api,admin -f json
 urx example.com --proxy http://localhost:8080 --timeout 60 --parallel 10 --insecure
 urx big-target.com --stream -f jsonl | jq -r .url
@@ -353,6 +356,8 @@ urx big-target.com --stream -f jsonl | jq -r .url
 # cache and monitoring
 urx example.com --incremental --silent --notify https://hooks.slack.com/services/... --notify-format slack
 urx cache stats
+urx cache prune --dry-run
+urx cache drop example.com --dry-run
 urx cache drop example.com
 ```
 
