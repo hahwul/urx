@@ -73,6 +73,10 @@ pub trait Report: Send + 'static {
     }
 
     fn record(&mut self, entry: EntryMeta);
+
+    /// SQLite can delete a row by domain even if its timestamp is malformed.
+    /// Stats and list continue to ignore those rows.
+    fn record_undated(&mut self, _domain: String) {}
 }
 
 #[cfg(test)]
@@ -219,7 +223,11 @@ pub fn ttl_remaining(timestamp: DateTime<Utc>, ttl_seconds: u64) -> Option<i64> 
 }
 
 /// Evaluate the entire report at one instant, even across TTL boundaries.
-fn ttl_remaining_at(timestamp: DateTime<Utc>, ttl_seconds: u64, now: DateTime<Utc>) -> Option<i64> {
+pub(super) fn ttl_remaining_at(
+    timestamp: DateTime<Utc>,
+    ttl_seconds: u64,
+    now: DateTime<Utc>,
+) -> Option<i64> {
     let ttl = ttl_seconds.min(i64::MAX as u64) as i64;
     let elapsed = now.signed_duration_since(timestamp).num_seconds();
     let left = ttl.saturating_sub(elapsed);

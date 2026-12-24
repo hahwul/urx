@@ -394,6 +394,7 @@ impl CacheAdmin for SqliteCache {
                 let Ok(timestamp) = DateTime::parse_from_rfc3339(raw)
                     .map(|time| time.to_utc())
                     .or_else(|_| raw.parse::<DateTime<Utc>>()) else {
+                    report.record_undated(domain.to_owned());
                     continue;
                 };
                 let url_count = if R::COUNT_URLS {

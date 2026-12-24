@@ -54,6 +54,14 @@ fn reports_can_read_a_legacy_cache_without_migrating_it() -> anyhow::Result<()> 
 
     assert_eq!(run(home, &path, &["stats"])?["entries"], 1);
     assert_eq!(run(home, &path, &["list"])?[0]["domain"], "example.test");
+    assert_eq!(
+        run(home, &path, &["prune", "--dry-run"])?["would_delete"],
+        1
+    );
+    assert_eq!(
+        run(home, &path, &["drop", "example.test", "--dry-run"])?["would_delete"],
+        1
+    );
     assert_eq!(std::fs::read(&path)?, original);
 
     assert_eq!(run(home, &path, &["drop", "example.test"])?["dropped"], 1);
@@ -71,6 +79,11 @@ fn reports_leave_an_empty_or_missing_cache_alone() -> anyhow::Result<()> {
     std::fs::write(&empty, "")?;
 
     assert_eq!(run(home, &missing, &["stats"])?["entries"], 0);
+    for path in [&missing, &empty] {
+        for action in [&["prune", "--dry-run"][..], &["drop", "--dry-run", "*"]] {
+            assert_eq!(run(home, path, action)?["would_delete"], 0);
+        }
+    }
     assert!(!missing.exists());
     assert_eq!(run(home, &empty, &["list"])?, serde_json::json!([]));
     assert_eq!(std::fs::metadata(&empty)?.len(), 0);
@@ -190,6 +203,64 @@ fn maintenance_uses_metadata_and_counts_overlapping_matches_once() -> anyhow::Re
 }
 
 #[test]
+fn dry_runs_match_deletions_without_writing_the_database() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path();
+    std::fs::write(home.join("config.toml"), "")?;
+    let path = home.join("cache.db");
+    // Expired baselines are pruned. A malformed timestamp prevents expiry,
+    // but does not protect a matching domain from an explicit drop.
+    Connection::open(&path)?.execute_batch(
+        "CREATE TABLE url_cache (id INTEGER PRIMARY KEY, cache_key TEXT, domain TEXT,
+            urls TEXT, timestamp TEXT, baseline INTEGER DEFAULT 0);
+         INSERT INTO url_cache (domain, urls, timestamp, baseline) VALUES
+            ('old.test', x'FF', '2020-01-01T00:00:00Z', 1),
+            ('a.test', x'FF', '2999-01-01T00:00:00Z', 0),
+            ('a.test', x'FF', 'invalid', 0),
+            ('b.test', x'FF', '2999-01-01T00:00:00Z', 0);",
+    )?;
+    let original = std::fs::read(&path)?;
+    let prune = run(home, &path, &["prune", "--dry-run", "--cache-ttl", "60"])?;
+    assert_eq!(
+        prune,
+        serde_json::json!({
+            "would_delete": 1, "would_retain": 3, "ttl_seconds": 60, "include_baselines": true
+        })
+    );
+    let output = cache_command(home, &path)
+        .args([
+            "drop",
+            "a.*",
+            "A.test",
+            "absent",
+            "--dry-run",
+            "-f",
+            "jsonl",
+        ])
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(std::str::from_utf8(&output.stdout)?.lines().count(), 1);
+    let drop: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(
+        drop,
+        serde_json::json!({
+            "would_delete": 2, "domains": [{"domain": "a.test", "entries": 2}],
+            "unmatched": ["absent"]
+        })
+    );
+    assert_eq!(std::fs::read(&path)?, original);
+
+    let pruned = run(home, &path, &["prune", "--cache-ttl", "60"])?;
+    assert_eq!(pruned["pruned"], prune["would_delete"]);
+    assert_eq!(pruned["remaining"], prune["would_retain"]);
+    let dropped = run(home, &path, &["drop", "a.*", "A.test", "absent"])?;
+    assert_eq!(dropped["dropped"], drop["would_delete"]);
+    assert_eq!(dropped["domains"], drop["domains"]);
+    assert_eq!(dropped["unmatched"], drop["unmatched"]);
+    Ok(())
+}
+
+#[test]
 fn plain_reports_flush_complete_lines_for_every_action() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let home = temp.path();
@@ -203,6 +274,11 @@ fn plain_reports_flush_complete_lines_for_every_action() -> anyhow::Result<()> {
             "No cached entry matched: missing.test",
         ),
         (&["prune"], "Nothing to prune:"),
+        (&["prune", "--dry-run"], "expired --incremental baselines"),
+        (
+            &["drop", "missing.test", "--dry-run"],
+            "Would delete 0 entries",
+        ),
         (&["clear", "--yes"], "The cache was already empty."),
     ] {
         let output = cache_command(home, &path).args(args).output()?;
@@ -319,6 +395,35 @@ async fn redis_list_reads_only_matching_payloads() -> anyhow::Result<()> {
     assert_eq!(rows.as_array().unwrap().len(), 1);
     assert_eq!(rows[0]["domain"], "a.test");
     assert_eq!(rows[0]["urls"], 2);
+    Ok(())
+}
+
+#[cfg(feature = "redis-cache")]
+#[tokio::test]
+async fn redis_dry_runs_only_read_metadata() -> anyhow::Result<()> {
+    for action in [
+        &["prune", "--dry-run"][..],
+        &["drop", "--dry-run", "*.test"],
+    ] {
+        let report = redis_report(
+            action,
+            vec![
+                vec![("PING", "+PONG\r\n")],
+                vec![
+                    (
+                        "SCAN 0 MATCH urx:meta:* COUNT 500",
+                        "*2\r\n:0\r\n*2\r\n+urx:meta:k\r\n+urx:meta:k\r\n",
+                    ),
+                    (
+                        "GET urx:meta:k",
+                        "+{\"timestamp\":\"2020-01-01T00:00:00Z\",\"domain\":\"a.test\",\"baseline\":true}\r\n",
+                    ),
+                ],
+            ],
+        )
+        .await?;
+        assert_eq!(report["would_delete"], 1);
+    }
     Ok(())
 }
 
