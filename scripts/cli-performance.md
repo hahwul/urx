@@ -80,4 +80,3 @@ cargo fmt --all -- --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo doc --workspace --all-features --no-deps --document-private-items
 ```
-
