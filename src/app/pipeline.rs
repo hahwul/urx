@@ -319,6 +319,29 @@ pub fn validate_file_options(args: &Args) -> Result<()> {
             "--offline cannot send notifications. Use --notify-on never to disable configured webhooks"
         );
     }
+    if args.no_clobber {
+        anyhow::ensure!(
+            args.output_dir.is_none(),
+            "--no-clobber cannot be combined with --output-dir"
+        );
+        let path = args
+            .output
+            .as_deref()
+            .context("--no-clobber requires --output")?;
+        // Reject an occupied path before a run can advance a cache baseline.
+        // The writer still uses create_new to handle a concurrent creator.
+        match path.symlink_metadata() {
+            Ok(_) => anyhow::bail!(
+                "--no-clobber: output file already exists: {}",
+                path.display()
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("Failed to check output file: {}", path.display()))
+            }
+        }
+    }
     Ok(())
 }
 
@@ -834,10 +857,7 @@ pub fn build_stream_sink(
     }
 
     let writer: Box<dyn std::io::Write + Send> = match &args.output {
-        Some(path) => Box::new(std::io::BufWriter::new(
-            std::fs::File::create(path)
-                .with_context(|| format!("Failed to create output file: {}", path.display()))?,
-        )),
+        Some(path) => Box::new(output::create_output_file(path, args.no_clobber)?),
         None => Box::new(std::io::BufWriter::new(std::io::stdout())),
     };
 
@@ -1340,6 +1360,24 @@ mod tests {
                 "{format} should stream"
             );
         }
+    }
+
+    #[test]
+    fn stream_no_clobber_creates_once_and_preserves_existing_output() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("stream.csv");
+        let mut args = Args::parse_from(["urx", "--stream", "--no-clobber", "-f", "csv"]);
+        args.output = Some(path.clone());
+        let domains = vec!["example.com".to_string()];
+        build_stream_sink(&args, &domains)?.unwrap().finish()?;
+        assert!(!std::fs::read(&path)?.is_empty());
+        std::fs::write(&path, b"original")?;
+        let Err(err) = build_stream_sink(&args, &domains) else {
+            panic!("streaming must refuse to overwrite the file");
+        };
+        assert!(err.to_string().contains("--no-clobber"), "{err:#}");
+        assert_eq!(std::fs::read(path)?, b"original");
+        Ok(())
     }
 
     #[test]

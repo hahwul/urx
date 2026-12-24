@@ -50,6 +50,11 @@ pub struct Args {
     #[clap(short, long, value_parser)]
     pub output: Option<PathBuf>,
 
+    /// Create a new --output file, failing if it already exists.
+    /// Cannot be combined with --output-dir.
+    #[clap(long, help_heading = "Output Options")]
+    pub no_clobber: bool,
+
     /// Write one file per URL host into this directory (e.g. `example.com.json`,
     /// `www.example.com.json`).
     /// Coexists with --output (which still writes the aggregated file) and

@@ -305,10 +305,12 @@ fn attach_capture_meta(
 /// Write the result set to stdout or `--output`, and to `--output-dir` when set.
 fn write_output(args: &Args, final_urls: &[output::UrlData]) -> Result<()> {
     let mut errors = Vec::new();
-    match args
-        .format
-        .output(final_urls, args.output.clone(), args.silent)
-    {
+    match args.format.output_with_options(
+        final_urls,
+        args.output.as_deref(),
+        args.silent,
+        args.no_clobber,
+    ) {
         Ok(()) => {
             if let Some(path) = &args.output {
                 verbose_print(args, format!("Results written to: {}", path.display()));

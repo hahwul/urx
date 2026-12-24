@@ -6,6 +6,7 @@ mod writer;
 
 pub use formatter::*;
 pub use stream::{format_supports_streaming, streaming_format_error, StreamSink};
+pub(crate) use writer::create_output_file;
 
 /// A structure to hold URL data with optional status information.
 ///

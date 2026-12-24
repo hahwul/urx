@@ -4,9 +4,30 @@ use std::borrow::Borrow;
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::{Format, UrlData};
+
+/// Check and create in one filesystem operation so concurrent writers cannot
+/// both claim the same path when `--no-clobber` is set.
+pub(crate) fn create_output_file(path: &Path, no_clobber: bool) -> Result<BufWriter<File>> {
+    let result = if no_clobber {
+        File::create_new(path)
+    } else {
+        File::create(path)
+    };
+    match result {
+        Err(e) if no_clobber && e.kind() == std::io::ErrorKind::AlreadyExists => {
+            anyhow::bail!(
+                "--no-clobber: output file already exists: {}",
+                path.display()
+            )
+        }
+        result => result
+            .map(BufWriter::new)
+            .with_context(|| format!("Failed to create output file: {}", path.display())),
+    }
+}
 
 /// Write to stdout, treating a closed pipe as a normal end of output.
 ///
@@ -105,10 +126,19 @@ impl Format {
         output_path: Option<PathBuf>,
         silent: bool,
     ) -> Result<()> {
+        self.output_with_options(urls, output_path.as_deref(), silent, false)
+    }
+
+    pub fn output_with_options(
+        self,
+        urls: &[impl Borrow<UrlData>],
+        output_path: Option<&Path>,
+        silent: bool,
+        no_clobber: bool,
+    ) -> Result<()> {
         match output_path {
             Some(path) => {
-                let file = File::create(&path).context("Failed to create output file")?;
-                let mut out = BufWriter::new(file);
+                let mut out = create_output_file(path, no_clobber)?;
                 self.render(urls, &mut out, false)
                     // Drop would silently ignore a failure writing the final buffer.
                     .and_then(|()| out.flush())
