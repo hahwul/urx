@@ -3,6 +3,7 @@ use super::UrlData;
 use crate::utils::url::wordlist_terms;
 use console::style;
 use std::borrow::Cow;
+use std::fmt::Write as _;
 
 /// An output format, chosen by `--format`.
 ///
@@ -70,41 +71,41 @@ fn json_entry(url_data: &UrlData) -> String {
 }
 
 fn plain_line(url_data: &UrlData, color: bool) -> String {
-    let url = escape_plain_field(&url_data.url);
-    let mut line = match &url_data.status {
-        Some(status) => {
-            let status = escape_plain_field(status);
-            let status_code_str = status.split_whitespace().next().unwrap_or("");
-            let colored_status = match status_code_str.parse::<u16>() {
-                Ok(code) => match code {
-                    200..=299 => style(status).green(),
-                    300..=399 => style(status).yellow(),
-                    400..=499 => style(status).red(),
-                    500..=599 => style(status).magenta(),
-                    _ => style(status),
-                },
-                Err(_) => style(status),
-            };
-            format!("{url} [{}]", colored_status.force_styling(color))
-        }
-        None => url,
-    };
+    let mut line = String::new();
+    append_plain_line(&mut line, url_data, color);
+    line
+}
+
+pub(super) fn append_plain_line(line: &mut String, url_data: &UrlData, color: bool) {
+    line.push_str(&escape_plain_field(&url_data.url));
+    if let Some(status) = &url_data.status {
+        let status = escape_plain_field(status);
+        let status_code_str = status.split_whitespace().next().unwrap_or("");
+        let colored_status = match status_code_str.parse::<u16>() {
+            Ok(code) => match code {
+                200..=299 => style(status).green(),
+                300..=399 => style(status).yellow(),
+                400..=499 => style(status).red(),
+                500..=599 => style(status).magenta(),
+                _ => style(status),
+            },
+            Err(_) => style(status),
+        };
+        let _ = write!(line, " [{}]", colored_status.force_styling(color));
+    }
     if !url_data.sources.is_empty() {
-        let sources = escape_plain_field(&url_data.sources.join(","));
-        line.push_str(&format!(
-            " [{}]",
-            style(sources).cyan().force_styling(color)
-        ));
+        let joined = url_data.sources.join(",");
+        let sources = escape_plain_field(&joined);
+        let _ = write!(line, " [{}]", style(sources).cyan().force_styling(color));
     }
     // Only reached when `--show-meta` asked for it: the caller leaves these
     // fields empty otherwise, so plain output stays a stable pipeline
     // contract by default.
     let meta = plain_meta(url_data);
     if !meta.is_empty() {
-        line.push_str(&format!(" [{}]", style(meta).blue().force_styling(color)));
+        let _ = write!(line, " [{}]", style(meta).blue().force_styling(color));
     }
     line.push('\n');
-    line
 }
 
 /// Render the archive metadata of one entry, plus whatever a live response
@@ -124,19 +125,30 @@ fn plain_meta(url_data: &UrlData) -> String {
         ("content_length", url_data.content_length.as_deref()),
         ("content_type", url_data.content_type.as_deref()),
     ];
-    let mut parts: Vec<String> = fields
-        .iter()
-        .filter_map(|(name, value)| value.map(|v| format!("{name}={}", escape_plain_field(v))))
-        .collect();
-    if let Some(title) = &url_data.title {
-        parts.push(format!("title={title:?}"));
+    let mut meta = String::new();
+    for (name, value) in fields {
+        if let Some(value) = value {
+            if !meta.is_empty() {
+                meta.push(' ');
+            }
+            let _ = write!(meta, "{name}={}", escape_plain_field(value));
+        }
     }
-    parts.join(" ")
+    if let Some(title) = &url_data.title {
+        if !meta.is_empty() {
+            meta.push(' ');
+        }
+        let _ = write!(meta, "title={title:?}");
+    }
+    meta
 }
 
 /// Keep plain output to one record per physical line even when an input URL,
 /// response status, or header contains raw control characters.
-fn escape_plain_field(value: &str) -> String {
+fn escape_plain_field(value: &str) -> Cow<'_, str> {
+    if !value.chars().any(char::is_control) {
+        return Cow::Borrowed(value);
+    }
     let mut escaped = String::with_capacity(value.len());
     for character in value.chars() {
         match character {
@@ -144,13 +156,12 @@ fn escape_plain_field(value: &str) -> String {
             '\r' => escaped.push_str("\\r"),
             '\t' => escaped.push_str("\\t"),
             c if c.is_control() => {
-                use std::fmt::Write as _;
                 let _ = write!(escaped, "\\u{{{:x}}}", c as u32);
             }
             c => escaped.push(c),
         }
     }
-    escaped
+    Cow::Owned(escaped)
 }
 
 /// The optional CSV columns, in output order. `url` is always first and is not
@@ -200,8 +211,24 @@ impl CsvLayout {
     pub(crate) fn for_rows<'a>(urls: impl IntoIterator<Item = &'a UrlData>) -> Self {
         let mut on = [false; CSV_OPTIONAL_COLUMNS.len()];
         for url_data in urls {
-            for (slot, value) in on.iter_mut().zip(csv_optional_values(url_data)) {
-                *slot |= value.is_some();
+            let present = [
+                url_data.status.is_some(),
+                !url_data.sources.is_empty(),
+                url_data.first_seen.is_some(),
+                url_data.last_seen.is_some(),
+                url_data.mime.is_some(),
+                url_data.archive_status.is_some(),
+                url_data.digest.is_some(),
+                url_data.location.is_some(),
+                url_data.content_length.is_some(),
+                url_data.content_type.is_some(),
+                url_data.title.is_some(),
+            ];
+            for (slot, present) in on.iter_mut().zip(present) {
+                *slot |= present;
+            }
+            if on.iter().all(|present| *present) {
+                break;
             }
         }
         CsvLayout(on)
@@ -231,15 +258,23 @@ pub(crate) fn csv_header(layout: &CsvLayout) -> String {
 /// Format one CSV data row for the given column layout. Must agree with
 /// [`csv_header`] on which columns are emitted so header and body stay aligned.
 pub(crate) fn csv_row(url_data: &UrlData, layout: &CsvLayout) -> String {
-    let mut line = csv_escape(&url_data.url);
+    let mut line = String::new();
+    append_csv_row(&mut line, url_data, layout);
+    line
+}
+
+/// Append one row, allowing batch output to reuse its allocation.
+pub(super) fn append_csv_row(line: &mut String, url_data: &UrlData, layout: &CsvLayout) {
+    append_csv_field(line, &url_data.url);
     for (value, on) in csv_optional_values(url_data).into_iter().zip(layout.0) {
         if on {
             line.push(',');
-            line.push_str(&value.map(|v| csv_escape(&v)).unwrap_or_default());
+            if let Some(value) = value {
+                append_csv_field(line, &value);
+            }
         }
     }
     line.push('\n');
-    line
 }
 
 /// Leading characters that make a spreadsheet evaluate a cell as a formula
@@ -262,24 +297,31 @@ const FORMULA_TRIGGERS: [char; 6] = ['=', '+', '-', '@', '\t', '\r'];
 /// chooses — so `=cmd|'/C calc'!A0` reaches the CSV unaltered and executes
 /// when the file is opened. Quoting alone does not stop that; the apostrophe is
 /// the standard mitigation for CSV formula injection (CWE-1236).
-pub(crate) fn csv_escape(value: &str) -> String {
+fn append_csv_field(line: &mut String, value: &str) {
     let starts_formula = value.starts_with(FORMULA_TRIGGERS);
-    let needs_quoting = starts_formula
-        || value.contains([',', ';'])
-        || value.contains('"')
-        || value.contains('\n')
-        || value.contains('\r');
-
-    if !needs_quoting {
-        return value.to_string();
+    if !starts_formula && !value.contains([',', ';', '"', '\n', '\r']) {
+        line.push_str(value);
+        return;
     }
-
-    let escaped = value.replace('"', "\"\"");
+    line.push('"');
     if starts_formula {
-        format!("\"'{escaped}\"")
-    } else {
-        format!("\"{escaped}\"")
+        line.push('\'');
     }
+    // Copy spans rather than creating a replacement String for quotes.
+    for (i, part) in value.split('"').enumerate() {
+        if i != 0 {
+            line.push_str("\"\"");
+        }
+        line.push_str(part);
+    }
+    line.push('"');
+}
+
+#[cfg(test)]
+fn csv_escape(value: &str) -> String {
+    let mut line = String::new();
+    append_csv_field(&mut line, value);
+    line
 }
 
 #[cfg(test)]

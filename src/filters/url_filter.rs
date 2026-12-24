@@ -215,35 +215,10 @@ impl UrlFilter {
             }
         }
 
-        // The last path segment, cut before any query, fragment or `;` path
-        // parameter: `app.js?v=1.2.3` and `app.js;jsessionid=…` are both
-        // `.js`. An extension is matched as a `.`-suffix of the name with a
-        // non-empty stem, so a multi-dot entry (`tar.gz`, `min.js`) works too.
-        let onward = lower_path_onward(url);
-        let path = onward.split(['?', '#']).next().unwrap_or("");
-        let name = path
-            .rsplit('/')
-            .next()
-            .and_then(|segment| segment.split(';').next())
-            .unwrap_or("");
-        let has_extension = |ext: &str| {
-            name.strip_suffix(ext)
-                .and_then(|rest| rest.strip_suffix('.'))
-                .is_some_and(|stem| !stem.is_empty())
-        };
-
         let mut url_lower = None;
 
-        if self
-            .exclude_extensions
-            .iter()
-            .any(|excluded_ext| has_extension(excluded_ext))
-        {
-            return false;
-        }
-
         if !self.exclude_patterns.is_empty() {
-            let url_lower_str = url_lower.get_or_insert_with(|| url.to_lowercase());
+            let url_lower_str = url_lower.get_or_insert_with(|| crate::utils::lowercase(url));
             if self
                 .exclude_patterns
                 .iter()
@@ -256,6 +231,38 @@ impl UrlFilter {
         // Regular expressions see the URL exactly as collected: no lower-casing,
         // no reparsing. `(?i)` is how a user asks for a case-insensitive match.
         if self.filter_regex.iter().any(|re| re.is_match(url)) {
+            return false;
+        }
+
+        // The last path segment, cut before any query, fragment or `;` path
+        // parameter: `app.js?v=1.2.3` and `app.js;jsessionid=…` are both
+        // `.js`. An extension is matched as a `.`-suffix of the name with a
+        // non-empty stem, so a multi-dot entry (`tar.gz`, `min.js`) works too.
+        let onward = if self.extensions.is_empty()
+            && self.exclude_extensions.is_empty()
+            && self.path_rules.is_empty()
+        {
+            String::new()
+        } else {
+            lower_path_onward(url)
+        };
+        let path = onward.split(['?', '#']).next().unwrap_or("");
+        let name = path
+            .rsplit('/')
+            .next()
+            .and_then(|segment| segment.split(';').next())
+            .unwrap_or("");
+        let has_extension = |ext: &str| {
+            name.strip_suffix(ext)
+                .and_then(|rest| rest.strip_suffix('.'))
+                .is_some_and(|stem| !stem.is_empty())
+        };
+
+        if self
+            .exclude_extensions
+            .iter()
+            .any(|excluded_ext| has_extension(excluded_ext))
+        {
             return false;
         }
 
@@ -272,7 +279,7 @@ impl UrlFilter {
         }
 
         if include && !self.patterns.is_empty() {
-            let url_lower_str = url_lower.get_or_insert_with(|| url.to_lowercase());
+            let url_lower_str = url_lower.get_or_insert_with(|| crate::utils::lowercase(url));
             include = self
                 .patterns
                 .iter()
@@ -309,7 +316,7 @@ impl UrlFilter {
             .cloned()
             .collect();
 
-        result.sort();
+        result.sort_unstable();
         result
     }
 }

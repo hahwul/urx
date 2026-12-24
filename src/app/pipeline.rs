@@ -202,7 +202,11 @@ pub fn read_urls_from_files(args: &Args) -> Result<Option<Vec<String>>> {
                 file_path.display()
             ),
         );
-        all_file_urls.extend(urls);
+        if all_file_urls.is_empty() {
+            all_file_urls = urls;
+        } else {
+            all_file_urls.extend(urls);
+        }
     }
 
     verbose_print(
@@ -805,18 +809,15 @@ pub fn build_stream_sink(
     }
 
     let writer: Box<dyn std::io::Write + Send> = match &args.output {
-        Some(path) => Box::new(
+        Some(path) => Box::new(std::io::BufWriter::new(
             std::fs::File::create(path)
                 .with_context(|| format!("Failed to create output file: {}", path.display()))?,
-        ),
-        None => Box::new(std::io::stdout()),
+        )),
+        None => Box::new(std::io::BufWriter::new(std::io::stdout())),
     };
 
-    // Colour would be baked into a redirected stream, and streamed rows carry
-    // no status to colourise anyway.
-    if args.output.is_some() {
-        console::set_colors_enabled(false);
-    }
+    // Streamed rows carry no colored status, sources, or metadata.
+    // File output therefore needs no change to the process-wide color setting.
 
     Ok(Some(Arc::new(output::StreamSink::new(
         build_url_filter(args)?,

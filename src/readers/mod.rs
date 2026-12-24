@@ -304,15 +304,22 @@ fn is_http_url(s: &str) -> bool {
 /// second `open` works on a regular file, but a pipe (`--files <(…)`,
 /// `/dev/stdin`) hands each byte out once: the six sniffed bytes are exactly
 /// `https:`, so the list's first URL arrived as `//host/…` and was dropped.
-fn peek(mut file: File, file_path: &Path) -> Result<(impl Read, Vec<u8>)> {
-    // `read_to_end`, not one `read`: a pipe can hand over fewer than six bytes
-    // per read, which would slip a gzip or xz stream past the checks below.
-    // A file shorter than six bytes leaves `head` short, matching nothing.
-    let mut head = Vec::with_capacity(6);
-    file.by_ref()
-        .take(6)
-        .read_to_end(&mut head)
-        .with_context(|| format!("Failed to read file: {}", file_path.display()))?;
+fn peek(mut file: File, file_path: &Path) -> Result<(impl Read, [u8; 6])> {
+    let mut head = [0; 6];
+    let mut len = 0;
+    // Pipes can return short reads. Retry until six bytes or EOF, including EINTR.
+    while len < head.len() {
+        let n = match file.read(&mut head[len..]) {
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            result => {
+                result.with_context(|| format!("Failed to read file: {}", file_path.display()))?
+            }
+        };
+        if n == 0 {
+            break;
+        }
+        len += n;
+    }
     // Read as text, these yield binary noise and no URLs: an empty result
     // that reads as "the file had nothing". URLTeam releases ship as zip
     // files of `.xz` dumps, so both are likely to be handed over as-is.
@@ -324,14 +331,17 @@ fn peek(mut file: File, file_path: &Path) -> Result<(impl Read, Vec<u8>)> {
         (&b"\x28\xb5\x2f\xfd"[..], "zstd"),
         (&b"BZh"[..], "bzip2"),
     ] {
-        if head.starts_with(signature) {
+        if head[..len].starts_with(signature) {
             anyhow::bail!(
                 "{}: {name} input is not supported. Decompress it first and pass the result to --files.",
                 file_path.display()
             );
         }
     }
-    Ok((std::io::Cursor::new(head.clone()).chain(file), head))
+    Ok((
+        std::io::Cursor::new(head).take(len as u64).chain(file),
+        head,
+    ))
 }
 
 /// Enum representing different file formats
@@ -396,6 +406,19 @@ pub fn read_urls_from_file(file_path: &Path) -> Result<Vec<String>> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn signature_sniffing_replays_short_inputs_without_padding() -> Result<()> {
+        for input in [b"".as_slice(), b"h", b"http:", b"https:", b"https://x/"] {
+            let file = tempfile::NamedTempFile::new()?;
+            std::fs::write(file.path(), input)?;
+            let (mut reader, _) = peek(File::open(file.path())?, file.path())?;
+            let mut replayed = Vec::new();
+            reader.read_to_end(&mut replayed)?;
+            assert_eq!(replayed, input);
+        }
+        Ok(())
+    }
 
     #[test]
     fn test_xz_and_zip_input_is_an_error_not_an_empty_result() -> Result<()> {

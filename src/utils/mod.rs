@@ -29,3 +29,34 @@ pub fn split_csv(s: &str) -> Vec<String> {
         .filter(|p| !p.is_empty())
         .collect()
 }
+
+/// Borrow already lower-case ASCII text, preserving Unicode case folding otherwise.
+pub(crate) fn lowercase(value: &str) -> std::borrow::Cow<'_, str> {
+    if value.is_ascii() && !value.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Borrowed(value)
+    } else {
+        std::borrow::Cow::Owned(value.to_lowercase())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn case_folding_preserves_unicode_and_ascii_semantics() {
+        for value in [
+            "https://example.com/x",
+            "HTTPS://EXAMPLE.COM",
+            "İΣÉ",
+            "é",
+            "",
+        ] {
+            assert_eq!(lowercase(value), value.to_lowercase());
+        }
+        assert!(matches!(
+            lowercase("https://example.com"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+}

@@ -168,7 +168,7 @@ impl HostValidator {
         let Some(host) = url.host_str() else {
             return false;
         };
-        let normalized_host = host.to_lowercase();
+        let normalized_host = crate::utils::lowercase(host);
         let host_stripped = normalized_host.trim_end_matches('.');
 
         // Every target covering this host — the host itself, its parents

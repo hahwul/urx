@@ -257,7 +257,9 @@ impl UrlEntry {
     /// whatever capture metadata it carried (nothing, for a provider with no
     /// capture index).
     pub fn absorb(&mut self, source: &str, meta: &CaptureMeta) {
-        self.sources.insert(source.to_string());
+        if !self.sources.contains(source) {
+            self.sources.insert(source.to_string());
+        }
         self.meta.merge(meta);
     }
 }

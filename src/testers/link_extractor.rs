@@ -827,6 +827,9 @@ mod tests {
             ..Default::default()
         });
 
+        // Measure the failed request and backoff, independently of certificate loading.
+        // Client initialization and reuse are covered by the adjacent test.
+        extractor.client().await.expect("HTTP client should build");
         let start = std::time::Instant::now();
         let result = extractor.test_url("http://127.0.0.1:0/nope").await;
         let elapsed = start.elapsed();
