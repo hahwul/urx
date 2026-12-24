@@ -181,3 +181,63 @@ fn no_clobber_preserves_dangling_symlinks() -> anyhow::Result<()> {
     assert!(!root.join("absent").exists());
     Ok(())
 }
+
+#[test]
+fn protected_output_can_share_a_new_directory_with_the_archive_index() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::write(root.join("config.toml"), "")?;
+    fs::write(root.join("input.txt"), "https://example.org/\n")?;
+    let result = urx(root)
+        .args([
+            "--no-clobber",
+            "-o",
+            "archive/result.txt",
+            "--archive-body",
+            "--archive-body-dir",
+            "archive",
+        ])
+        .output()?;
+    assert!(result.status.success(), "{result:?}");
+    assert!(root.join("archive/index.jsonl").is_file());
+    assert_eq!(
+        fs::read(root.join("archive/result.txt"))?,
+        b"https://example.org/\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn no_clobber_rejects_cache_commands_without_creating_output() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let result = Command::new(env!("CARGO_BIN_EXE_urx"))
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("APPDATA", dir.path())
+        .args(["--no-clobber", "-o", "results", "cache", "stats"])
+        .output()?;
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("--no-clobber"));
+    assert!(!dir.path().join("results").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn no_clobber_reports_an_unusable_parent_without_touching_input() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::write(root.join("config.toml"), "")?;
+    fs::write(root.join("regular-file"), "keep")?;
+    let result = urx(root)
+        .args(["--no-clobber", "-o", "regular-file/output"])
+        .output()?;
+    assert!(!result.status.success());
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        error.contains("Failed to check output file") && !error.contains("input.txt"),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(root.join("regular-file"))?, "keep");
+    Ok(())
+}

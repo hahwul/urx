@@ -478,3 +478,65 @@ fn previews_use_existing_settings_without_creating_default_files() -> anyhow::Re
     assert_eq!(preview(&["prune", "--dry-run"])?["ttl_seconds"], 42);
     Ok(())
 }
+
+#[cfg(feature = "redis-cache")]
+#[tokio::test]
+async fn redis_prune_deletes_only_expired_entries_including_baselines() -> anyhow::Result<()> {
+    let scan = (
+        "SCAN 0 MATCH urx:meta:* COUNT 500",
+        "*2\r\n:0\r\n*2\r\n+urx:meta:a\r\n+urx:meta:b\r\n",
+    );
+    let expired = (
+        "GET urx:meta:a",
+        "+{\"timestamp\":\"2020-01-01T00:00:00Z\",\"domain\":\"a.test\",\"baseline\":true}\r\n",
+    );
+    let fresh = (
+        "GET urx:meta:b",
+        "+{\"timestamp\":\"2999-01-01T00:00:00Z\",\"domain\":\"b.test\"}\r\n",
+    );
+    let report = redis_report(
+        &["prune"],
+        vec![
+            vec![("PING", "+PONG\r\n")],
+            vec![scan, expired, fresh],
+            vec![
+                scan,
+                expired,
+                ("GET urx:cache:a", "$-1\r\n"),
+                fresh,
+                ("GET urx:cache:b", "$-1\r\n"),
+            ],
+            vec![("DEL urx:cache:a urx:meta:a", ":2\r\n")],
+        ],
+    )
+    .await?;
+    assert_eq!(report["pruned"], 1);
+    assert_eq!(report["remaining"], 1);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn preview_distinguishes_unavailable_home_from_invalid_config_directory() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_urx"));
+    cmd.current_dir(home.path()).env_remove("HOME").args([
+        "cache",
+        "prune",
+        "--dry-run",
+        "-f",
+        "json",
+    ]);
+    let result = cmd.output()?;
+    assert!(result.status.success(), "{result:?}");
+    assert!(!home.path().join(".urx").exists());
+    std::fs::write(home.path().join(".config"), "unchanged")?;
+    let result = cmd.env("HOME", home.path()).output()?;
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Failed to check"));
+    assert_eq!(
+        std::fs::read_to_string(home.path().join(".config"))?,
+        "unchanged"
+    );
+    Ok(())
+}
