@@ -306,12 +306,12 @@ mod tests {
         // followed the grace window dropped the provider's whole local buffer
         // -- a 90s run over a domain with 860k captures returned zero URLs.
         //
-        // The stop is raised from the page-one handler, so it lands exactly
-        // once that page has been served: no sleeps, no race.
+        // A continuation request proves page one was received and parsed.
+        // Hold that response until the fetch stops, so cancellation cannot race
+        // the delivery of the page this test expects to preserve.
         let mut server = mockito::Server::new_async().await;
         let stop = StopSignal::default();
 
-        let flip = stop.clone();
         let page1 = server
             .mock("GET", "/cdx/search/cdx")
             .match_query(mockito::Matcher::AllOf(vec![
@@ -319,15 +319,11 @@ mod tests {
                 mockito::Matcher::UrlEncoded("showResumeKey".into(), "true".into()),
             ]))
             .with_status(200)
-            .with_body_from_request(move |_| {
-                flip.request_stop();
-                b"http://example.com/a 20200101000000 text/html 200 DIGEST\nhttp://example.com/b 20200101000000 text/html 200 DIGEST\n\nKEY2\n".to_vec()
-            })
+            .with_body("http://example.com/a 20200101000000 text/html 200 DIGEST\nhttp://example.com/b 20200101000000 text/html 200 DIGEST\n\nKEY2\n")
             .expect(1)
             .create_async()
             .await;
-        // The continuation carries a resume key, so without the stop the walk
-        // would follow it. It must never be requested.
+        let (release, body) = crate::test_support::hold_response_on_stop(stop.clone());
         let page2 = server
             .mock("GET", "/cdx/search/cdx")
             .match_query(mockito::Matcher::UrlEncoded(
@@ -335,8 +331,8 @@ mod tests {
                 "KEY2".into(),
             ))
             .with_status(200)
-            .with_body("http://example.com/c 20200101000000 text/html 200 DIGEST\n")
-            .expect(0)
+            .with_chunked_body(body)
+            .expect(1)
             .create_async()
             .await;
 
@@ -345,10 +341,16 @@ mod tests {
 
         let reporter = ProgressReporter::hidden().with_stop_signal(stop.clone());
 
+        let fetched = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            provider.fetch_urls_with_progress("example.com", reporter.clone()),
+        )
+        .await;
+        // Release the mock even when the fetch timed out, before asserting.
+        let _ = release.send(());
         let urls = urls_of(
-            provider
-                .fetch_urls_with_progress("example.com", reporter.clone())
-                .await
+            fetched
+                .expect("a stalled page must honor the stop signal")
                 .unwrap(),
         );
 

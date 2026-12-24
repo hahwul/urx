@@ -516,11 +516,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_stop_request_keeps_the_pages_already_walked() {
-        // Companion to the wayback case: the page walk must hand back what it
-        // has when the run asks it to stop, instead of letting the runner's
-        // hard cancel drop the whole buffer. The stop is raised from the
-        // page-zero handler, so it lands exactly once that page has been
-        // served -- no sleeps, no race.
+        // Requesting the next page proves the first page was parsed.
+        // Hold that response while stopping, so only completed pages survive.
         let mut server = mockito::Server::new_async().await;
         let stop = StopSignal::default();
 
@@ -535,25 +532,21 @@ mod tests {
             .expect(1)
             .create_async()
             .await;
-        let flip = stop.clone();
         let page0 = server
             .mock("GET", "/CC-MAIN-2026-17-index")
             .match_query(mockito::Matcher::UrlEncoded("page".into(), "0".into()))
             .with_status(200)
-            .with_body_from_request(move |_| {
-                flip.request_stop();
-                b"{\"url\": \"https://example.com/a\"}".to_vec()
-            })
+            .with_body("{\"url\": \"https://example.com/a\"}")
             .expect(1)
             .create_async()
             .await;
-        // Pages after the stop must never be requested.
+        let (release, body) = crate::test_support::hold_response_on_stop(stop.clone());
         let page1 = server
             .mock("GET", "/CC-MAIN-2026-17-index")
             .match_query(mockito::Matcher::UrlEncoded("page".into(), "1".into()))
             .with_status(200)
-            .with_body("{\"url\": \"https://example.com/b\"}")
-            .expect(0)
+            .with_chunked_body(body)
+            .expect(1)
             .create_async()
             .await;
 
@@ -563,15 +556,20 @@ mod tests {
 
         let reporter = ProgressReporter::hidden().with_stop_signal(stop.clone());
 
+        let fetched = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            provider.fetch_urls_with_progress("example.com", reporter.clone()),
+        )
+        .await;
+        let _ = release.send(());
         let urls = urls_of(
-            provider
-                .fetch_urls_with_progress("example.com", reporter.clone())
-                .await
+            fetched
+                .expect("a stalled page must honor the stop signal")
                 .unwrap(),
         );
 
         assert_eq!(urls, vec!["https://example.com/a".to_string()]);
-        // Pages 1 and 2 were never walked, so the crawl is incomplete.
+        // The pending page and later pages were not collected.
         assert!(reporter.is_partial());
         page0.assert();
         page1.assert();

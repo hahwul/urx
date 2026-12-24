@@ -21,6 +21,23 @@ pub fn plain(s: &str) -> String {
     console::strip_ansi_codes(s).to_string()
 }
 
+/// Stop during a mock response and hold its body until the test releases it.
+/// Use on a continuation request to prove earlier pages were already parsed.
+pub fn hold_response_on_stop(
+    stop: crate::progress::StopSignal,
+) -> (
+    std::sync::mpsc::Sender<()>,
+    impl Fn(&mut dyn std::io::Write) -> std::io::Result<()> + Send + Sync,
+) {
+    let (release, held) = std::sync::mpsc::channel();
+    let held = Mutex::new(held);
+    (release, move |_| {
+        stop.request_stop();
+        let _ = held.lock().unwrap().recv();
+        Ok(())
+    })
+}
+
 /// Serializes tests that mutate environment variables. `std::env::set_var` is
 /// process-wide, so without this the parallel test threads race each other.
 pub static ENV: Mutex<()> = Mutex::new(());

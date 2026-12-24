@@ -479,34 +479,26 @@ mod tests {
 
     #[tokio::test]
     async fn test_stop_request_keeps_the_pages_already_walked() {
-        // The runner raises a stop at the --max-time deadline and gives fetches
-        // a short grace window to hand back what they have. Without this the
-        // hard cancel that follows dropped the whole `seen` buffer, so
-        // --max-time returned nothing at all. The stop is raised from page
-        // zero's own handler, so it lands exactly when that page is served.
+        // Requesting the next page proves the first page was parsed.
+        // Hold that response while stopping, so only completed pages survive.
         let mut server = mockito::Server::new_async().await;
         let stop = StopSignal::default();
 
-        let flip = stop.clone();
         let page0 = server
             .mock("GET", "/wayback/cdx")
             .match_query(mockito::Matcher::UrlEncoded("page".into(), "0".into()))
             .with_status(200)
-            .with_body_from_request(move |_| {
-                flip.request_stop();
-                b"{\"url\":\"http://example.com/a\"}\n{\"url\":\"http://example.com/b\"}\n".to_vec()
-            })
+            .with_body("{\"url\":\"http://example.com/a\"}\n{\"url\":\"http://example.com/b\"}\n")
             .expect(1)
             .create_async()
             .await;
-        // A full page means rows remain, so without the stop the walk would ask
-        // for page 1. It must not.
+        let (release, body) = crate::test_support::hold_response_on_stop(stop.clone());
         let page1 = server
             .mock("GET", "/wayback/cdx")
             .match_query(mockito::Matcher::UrlEncoded("page".into(), "1".into()))
             .with_status(200)
-            .with_body("{\"url\":\"http://example.com/c\"}\n")
-            .expect(0)
+            .with_chunked_body(body)
+            .expect(1)
             .create_async()
             .await;
 
@@ -515,10 +507,15 @@ mod tests {
         provider.row_limit = 2; // 2 rows == limit ⇒ the page was capped
 
         let reporter = ProgressReporter::hidden().with_stop_signal(stop.clone());
+        let fetched = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            provider.fetch_urls_with_progress("example.com", reporter.clone()),
+        )
+        .await;
+        let _ = release.send(());
         let urls = urls_of(
-            provider
-                .fetch_urls_with_progress("example.com", reporter.clone())
-                .await
+            fetched
+                .expect("a stalled page must honor the stop signal")
                 .unwrap(),
         );
 
