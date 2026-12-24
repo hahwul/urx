@@ -21,12 +21,23 @@
       ta.value = text;
       ta.style.cssText = "position:fixed;top:-9999px";
       document.body.appendChild(ta);
-      ta.select();
-      try { document.execCommand("copy") ? resolve() : reject(); }
-      catch (e) { reject(e); }
-      finally { document.body.removeChild(ta); }
+      var focused = document.activeElement;
+      try {
+        ta.select();
+        document.execCommand("copy") ? resolve() : reject();
+      } finally {
+        ta.remove();
+        if (focused) focused.focus({ preventScroll: true });
+      }
     });
   }
+
+  // Parse the two SVGs once, even on pages with many examples.
+  var button = document.createElement("button");
+  button.className = "code-copy";
+  button.type = "button";
+  button.setAttribute("aria-label", "Copy code");
+  button.innerHTML = CLIP + CHECK;
 
   document.querySelectorAll(".document-body pre > code, .sample-card pre > code").forEach(function (code) {
     var pre = code.parentNode;
@@ -37,24 +48,23 @@
     pre.parentNode.insertBefore(wrap, pre);
     wrap.appendChild(pre);
 
-    var btn = document.createElement("button");
-    btn.className = "code-copy";
-    btn.type = "button";
-    btn.setAttribute("aria-label", "Copy code");
-    btn.innerHTML = CLIP + CHECK;
-    wrap.appendChild(btn);
+    wrap.appendChild(button.cloneNode(true));
+  });
 
-    var timer;
-    btn.addEventListener("click", function () {
-      copy(code.innerText).then(function () {
-        btn.classList.add("copied");
-        btn.setAttribute("aria-label", "Copied");
-        clearTimeout(timer);
-        timer = setTimeout(function () {
-          btn.classList.remove("copied");
-          btn.setAttribute("aria-label", "Copy code");
-        }, 1600);
-      }).catch(function () {});
-    });
+  var timers = new WeakMap();
+  document.getElementById("main").addEventListener("click", function (event) {
+    var btn = event.target.closest(".code-copy");
+    if (!btn) return;
+    var code = btn.parentNode.querySelector("pre > code");
+    copy(code.textContent).then(function () {
+      btn.classList.add("copied");
+      btn.setAttribute("aria-label", "Copied");
+      clearTimeout(timers.get(btn));
+      timers.set(btn, setTimeout(function () {
+        btn.classList.remove("copied");
+        btn.setAttribute("aria-label", "Copy code");
+        timers.delete(btn);
+      }, 1600));
+    }).catch(function () {});
   });
 })();

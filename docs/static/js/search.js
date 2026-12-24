@@ -4,29 +4,33 @@
   "use strict";
   var opener, overlay, input, results, index = null, active = -1, rows = [];
 
-  /* Derive the JSON path from the stylesheet's own URL so a sub-path deploy
-     keeps working without a build-time base_url. */
-  function searchUrl() {
-    var link = document.querySelector('link[rel="stylesheet"][href*="/css/"]');
-    if (!link) return "/search.json";
-    var path = new URL(link.href, document.baseURI).pathname;
-    return path.substring(0, path.indexOf("/css/")) + "/search.json";
+  // Keep the original text for snippets and fold each page once per load.
+  function prepare(item) {
+    if (typeof item.url !== "string" || !item.url || new URL(item.url, document.baseURI).origin !== location.origin) {
+      throw new Error("Invalid search result URL");
+    }
+    return {
+      title: item.title || "",
+      content: item.content || "",
+      url: item.url,
+      lowerTitle: (item.title || "").toLowerCase(),
+      lowerContent: (item.content || "").toLowerCase()
+    };
   }
 
   function score(item, terms) {
-    var title = (item.title || "").toLowerCase();
-    var content = (item.content || "").toLowerCase();
+    var title = item.lowerTitle;
     var total = 0;
     for (var i = 0; i < terms.length; i++) {
       var t = terms[i];
       var ti = title.indexOf(t);
-      var ci = content.indexOf(t);
-      if (ti === -1 && ci === -1) return -1;          // every term must appear
       if (ti !== -1) {
         total += 1000 - Math.min(ti, 100);
         if (ti === 0 || /[^a-z0-9]/.test(title.charAt(ti - 1))) total += 200;
         if (title === t) total += 400;
       } else {
+        var ci = item.lowerContent.indexOf(t);
+        if (ci === -1) return -1;
         total += 100 - Math.min(90, Math.floor(ci / 24));
       }
     }
@@ -39,29 +43,45 @@
     });
   }
 
-  function mark(text, terms) {
-    var out = esc(text);
-    terms.forEach(function (t) {
-      out = out.replace(new RegExp("(" + t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "gi"), "<mark>$1</mark>");
-    });
-    return out;
+  function patternFor(terms) {
+    var alternatives = Array.from(new Set(terms))
+      .sort(function (a, b) { return b.length - a.length; })
+      .map(function (t) { return t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); });
+    return new RegExp(alternatives.join("|"), "gi");
   }
 
-  function snippet(item, terms) {
-    var content = item.content || "";
-    var at = content.toLowerCase().indexOf(terms[0]);
-    if (at === -1) return mark(content.slice(0, 120), terms) + (content.length > 120 ? "..." : "");
+  // Match only the source text. Later terms must never match tags or entities.
+  function mark(text, pattern) {
+    var out = "", end = 0;
+    for (var match of text.matchAll(pattern)) {
+      out += esc(text.slice(end, match.index)) + "<mark>" + esc(match[0]) + "</mark>";
+      end = match.index + match[0].length;
+    }
+    return out + esc(text.slice(end));
+  }
+
+  function snippet(item, first, pattern) {
+    var content = item.content;
+    var at = item.lowerContent.indexOf(first);
     var start = Math.max(0, at - 60);
-    var end = Math.min(content.length, at + 100);
-    return (start > 0 ? "..." : "") + mark(content.slice(start, end), terms) + (end < content.length ? "..." : "");
+    var end = at === -1 ? 120 : at + 100;
+    return (start ? "..." : "") + mark(content.slice(start, end), pattern) + (end < content.length ? "..." : "");
   }
 
+  var lastQuery, loading = false, composing = false, scrolled = false;
   function render(query) {
+    if (!index || composing || query === lastQuery || !overlay.classList.contains("open")) return;
+    lastQuery = query;
+    // Avoid forcing layout on every keystroke. Scroll may also come from a wheel or touch.
+    if (scrolled || active > 0) results.scrollTop = 0;
+    scrolled = false;
     var terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-    results.innerHTML = "";
     rows = [];
     active = -1;
-    if (!terms.length || !index) return;
+    if (!terms.length) {
+      results.replaceChildren();
+      return;
+    }
 
     var hits = [];
     index.forEach(function (item) {
@@ -74,16 +94,19 @@
       results.innerHTML = '<li class="search-empty">No matches for &ldquo;' + esc(query) + '&rdquo;</li>';
       return;
     }
+    var pattern = patternFor(terms);
     hits.slice(0, 10).forEach(function (hit) {
       var li = document.createElement("li");
       li.innerHTML =
-        '<a href="' + hit.item.url + '">' +
-        '<span class="search-result-title">' + mark(hit.item.title || "", terms) + "</span>" +
-        '<span class="search-result-snippet">' + snippet(hit.item, terms) + "</span></a>";
-      results.appendChild(li);
+        '<a>' +
+        '<span class="search-result-title">' + mark(hit.item.title, pattern) + "</span>" +
+        '<span class="search-result-snippet">' + snippet(hit.item, terms[0], pattern) + "</span></a>";
+      li.firstElementChild.href = hit.item.url;
       rows.push(li);
     });
-    move(0);
+    active = 0;
+    rows[0].classList.add("active");
+    results.replaceChildren(...rows);
   }
 
   function move(i) {
@@ -94,31 +117,48 @@
     rows[active].scrollIntoView({ block: "nearest" });
   }
 
+  // Closing and reopening while the request is pending shares the same load.
+  async function loadIndex() {
+    if (loading) return;
+    loading = true;
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, 15000);
+    try {
+      var response = await fetch(overlay.dataset.indexUrl, { signal: controller.signal });
+      if (!response.ok) throw new Error("Search index unavailable");
+      var data = await response.json();
+      var pages = Array.isArray(data) ? data : data.pages;
+      if (!Array.isArray(pages)) throw new Error("Invalid search index");
+      index = pages.map(prepare);
+    } catch (err) {
+      if (overlay.classList.contains("open")) {
+        results.innerHTML = '<li class="search-empty">Search unavailable. Reopen to retry.</li>';
+      }
+      return;
+    } finally {
+      clearTimeout(timer);
+      loading = false;
+    }
+    render(input.value.trim());
+  }
+
   function open() {
     opener = document.activeElement;
     overlay.classList.add("open");
     document.documentElement.classList.add("search-lock");
     input.value = "";
-    render("");
     input.focus();
-    if (index) return;
-    fetch(searchUrl())
-      .then(function (r) {
-        if (!r.ok) throw new Error("Search index unavailable");
-        return r.json();
-      })
-      .then(function (data) {
-        index = Array.isArray(data) ? data : data.pages || [];
-        render(input.value.trim());
-      })
-      .catch(function () {
-        results.innerHTML = '<li class="search-empty">Search unavailable. Reopen to retry.</li>';
-      });
+    if (!index) loadIndex();
   }
 
   function close() {
     overlay.classList.remove("open");
     document.documentElement.classList.remove("search-lock");
+    rows = [];
+    active = -1;
+    lastQuery = undefined;
+    composing = false;
+    results.replaceChildren();
     if (opener) opener.focus();
   }
 
@@ -133,9 +173,17 @@
       else if (e.target === overlay) close();
     });
 
-    input.addEventListener("input", function () { render(input.value.trim()); });
+    function update() { render(input.value.trim()); }
+    results.addEventListener("scroll", function () { scrolled = results.scrollTop > 0; });
+    input.addEventListener("input", update);
+    input.addEventListener("compositionstart", function () { composing = true; });
+    input.addEventListener("compositionend", function () {
+      composing = false;
+      update();
+    });
 
     document.addEventListener("keydown", function (e) {
+      if (e.isComposing) return;
       var isOpen = overlay.classList.contains("open");
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();

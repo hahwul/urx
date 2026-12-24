@@ -27,10 +27,16 @@
   var targets = document.querySelectorAll(".document-body pre, .table-scroll");
   if (!targets.length || !window.ResizeObserver) return;
   var ro = new ResizeObserver(function (entries) {
+    // Finish layout reads before changing focus attributes.
+    var changes = [];
     entries.forEach(function (entry) {
       var el = entry.target;
-      if (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) el.setAttribute("tabindex", "0");
-      else el.removeAttribute("tabindex");
+      var scrolls = el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1;
+      if (el.getAttribute("tabindex") !== (scrolls ? "0" : null)) changes.push({ el, scrolls });
+    });
+    changes.forEach(function (change) {
+      if (change.scrolls) change.el.setAttribute("tabindex", "0");
+      else change.el.removeAttribute("tabindex");
     });
   });
   targets.forEach(function (el) { ro.observe(el); });

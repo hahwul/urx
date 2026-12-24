@@ -14,12 +14,16 @@
 {% if page.section != "" %}{{ highlight_js }}{% endif %}
 <script src="{{ base_url }}/js/theme.js" defer></script>
 <script src="{{ base_url }}/js/search.js" defer></script>
-{% if page.section == "" %}<script src="{{ base_url }}/js/home.js" defer></script>{% endif %}
+{% if is_landing %}<script src="{{ base_url }}/js/home.js" defer></script>{% endif %}
 {% if page.section != "" %}
+{% if toc and not page.extra.output_sample %}
 <script src="{{ base_url }}/js/toc.js" defer></script>
+{% endif %}
 <script src="{{ base_url }}/js/docs.js" defer></script>
 {% endif %}
+{% if is_landing or page.extra.output_sample or "<pre" in content %}
 <script src="{{ base_url }}/js/codecopy.js" defer></script>
+{% endif %}
 {{ auto_includes_js }}
 </body>
 </html>
