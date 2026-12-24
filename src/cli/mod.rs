@@ -33,6 +33,11 @@ pub struct Args {
     #[clap(long, action = clap::ArgAction::Append, num_args = 1.., value_parser)]
     pub files: Vec<PathBuf>,
 
+    /// Process --files without network access. Reject HTTP checks, extraction
+    /// and active webhooks, including those enabled by configuration.
+    #[clap(long, help_heading = "Input Options")]
+    pub offline: bool,
+
     /// File(s) containing newline-separated domains to scan. Repeatable;
     /// merged with positional DOMAINS (stdin is read only when they name no
     /// domains at all). Blank lines and `#` comments are ignored.

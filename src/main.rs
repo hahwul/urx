@@ -171,6 +171,10 @@ async fn run_testers(
     run_result: &ProviderRunResult,
     urls: Vec<String>,
 ) -> Result<Vec<output::UrlData>> {
+    // Keep offline processing independent of any new network testers.
+    if args.offline {
+        return Ok(urls.into_iter().map(output::UrlData::new).collect());
+    }
     let mut testers = build_testers(args, network_settings);
 
     // The archived-body extractor needs the run result (for each URL's
@@ -365,6 +369,7 @@ fn main() -> Result<()> {
 
 async fn run(mut args: Args, provided: CliProvided, started: std::time::Instant) -> Result<()> {
     apply_config_layers(&mut args, &provided)?;
+    app::pipeline::validate_file_options(&args)?;
 
     configure_colors(&args);
 
@@ -381,7 +386,7 @@ async fn run(mut args: Args, provided: CliProvided, started: std::time::Instant)
     }
 
     let network_settings = NetworkSettings::from_args(&args)?;
-    if !network_settings.headers.is_empty() {
+    if !args.offline && !network_settings.headers.is_empty() {
         // Confirming the headers took effect is the whole reason a user runs
         // with -v after adding one, and where they go is the part that
         // surprises people.
@@ -496,16 +501,18 @@ async fn run(mut args: Args, provided: CliProvided, started: std::time::Instant)
         print_provider_stats(&run_result.stats);
     }
 
-    // Last, and never fatal: the result is already on stdout / in --output,
-    // so a dead webhook is a warning, not a failed run.
-    let summary = notify::RunSummary::new(
-        &args,
-        domains,
-        &final_urls,
-        &run_result.stats,
-        started.elapsed(),
-    );
-    notify::send_notifications(&args, &network_settings, &summary).await;
+    if !args.offline {
+        // Last, and never fatal: the result is already on stdout / in --output,
+        // so a dead webhook is a warning, not a failed run.
+        let summary = notify::RunSummary::new(
+            &args,
+            domains,
+            &final_urls,
+            &run_result.stats,
+            started.elapsed(),
+        );
+        notify::send_notifications(&args, &network_settings, &summary).await;
+    }
 
     output_result?;
     every_provider_failed(&run_result.stats)

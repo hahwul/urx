@@ -286,6 +286,42 @@ pub fn build_meta_filter(args: &Args) -> Result<MetaFilter> {
     Ok(filter)
 }
 
+/// The first option that would issue HTTP requests after reading the input.
+fn network_tester_flag(args: &Args) -> Option<&'static str> {
+    [
+        (
+            should_check_status(args),
+            "--check-status / --include-status / --exclude-status / --check-title",
+        ),
+        (args.extract_links, "--extract-links"),
+        (args.extract_js_endpoints, "--extract-js-endpoints"),
+        (args.archive_body, "--archive-body"),
+        (args.expand_specs, "--expand-specs"),
+    ]
+    .into_iter()
+    .find_map(|(on, flag)| on.then_some(flag))
+}
+
+/// Check effective settings before cache dispatch (which can connect to Redis)
+/// or any input and output files are opened.
+pub fn validate_file_options(args: &Args) -> Result<()> {
+    if args.offline {
+        anyhow::ensure!(
+            args.command.is_none(),
+            "--offline cannot be used with cache commands"
+        );
+        anyhow::ensure!(!args.files.is_empty(), "--offline requires --files");
+        if let Some(flag) = network_tester_flag(args) {
+            anyhow::bail!("--offline cannot be combined with {flag}");
+        }
+        anyhow::ensure!(
+            args.notify.is_empty() || args.notify_on == crate::notify::NotifyOn::Never,
+            "--offline cannot send notifications. Use --notify-on never to disable configured webhooks"
+        );
+    }
+    Ok(())
+}
+
 /// Reject a `--scope-file` or `--meta-*` value urx cannot honour, before the
 /// scan starts.
 ///
@@ -328,18 +364,7 @@ pub fn validate_result_filters(args: &Args) -> Result<()> {
     ]
     .into_iter()
     .find_map(|(on, flag)| on.then_some(flag));
-    let tester = [
-        (
-            should_check_status(args),
-            "--check-status / --include-status / --exclude-status / --check-title",
-        ),
-        (args.extract_links, "--extract-links"),
-        (args.extract_js_endpoints, "--extract-js-endpoints"),
-        (args.archive_body, "--archive-body"),
-        (args.expand_specs, "--expand-specs"),
-    ]
-    .into_iter()
-    .find_map(|(on, flag)| on.then_some(flag));
+    let tester = network_tester_flag(args);
     if let (Some(view), Some(tester)) = (view, tester) {
         anyhow::bail!(
             "{view} cannot be combined with {tester}: the view rewrites URLs before they would be requested"
