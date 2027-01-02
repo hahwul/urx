@@ -10,7 +10,7 @@ URX is a Rust-based command-line tool for extracting URLs from OSINT archives li
 - **Install Rust toolchain**: URX requires Rust and Cargo (latest stable version)
 - **Build debug version**: `cargo build` -- takes 2-3 minutes first time. NEVER CANCEL. Set timeout to 10+ minutes.
 - **Build release version**: `cargo build --release` -- takes 1-2 minutes. NEVER CANCEL. Set timeout to 10+ minutes.
-- **Alternative task runner**: Project includes `justfile` with shortcuts, but use cargo commands for maximum compatibility
+- **Alternative task runner**: Project includes `Rutofile` with shortcuts, but use cargo commands for maximum compatibility
 
 ### Testing
 - **Run full test suite**: `cargo test` -- takes 20-30 seconds. NEVER CANCEL. Set timeout to 5+ minutes.
@@ -95,7 +95,7 @@ Since URX fetches from external APIs, **manual validation should include**:
 │   └── network/        # Network configuration
 ├── example/            # Example configuration files
 ├── docs/               # Documentation (Zola static site)
-├── justfile           # Alternative task runner
+├── Rutofile           # Alternative task runner
 ├── Cargo.toml         # Rust project configuration
 └── .github/workflows/ # CI/CD pipelines
 ```
