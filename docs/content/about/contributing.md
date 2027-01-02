@@ -42,8 +42,8 @@ cargo test
 `redis-cache` code, which a plain `cargo clippy` skips. CI uses the latest
 stable toolchain, so new lints can show up there first.
 
-With [just](https://github.com/casey/just), `just test` runs tests, clippy (code
-and tests), the format check and `cargo doc`. `just fix` formats and applies
+With [Ruto](https://github.com/hahwul/ruto), `ruto test` runs tests, clippy (code
+and tests), the format check and `cargo doc`. `ruto fix` formats and applies
 clippy's automatic fixes.
 
 Keep each PR to one change, add tests for new behaviour, reference related
@@ -55,8 +55,8 @@ Docs live in `docs/content/` (Markdown with TOML front matter) and are built
 with [Hwaro](https://github.com/hahwul/hwaro):
 
 ```bash
-just docs-dependencies   # install Hwaro (macOS, via Homebrew)
-just docs-serve          # preview at http://localhost:3000
+ruto docs-dependencies   # install Hwaro (macOS, via Homebrew)
+ruto docs-serve          # preview at http://localhost:3000
 ```
 
 When you add or change a flag or config key, update both `README.md` and the
